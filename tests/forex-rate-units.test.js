@@ -25,3 +25,17 @@ test('reject unsupported base, imprecise normalized rate and invented negative o
  for(const value of ['-10','1e4','0','0.','1.123456789',' 4','01'])assert.throws(()=>rate.normalize({quotedRate:value,rateBaseUnits:'1000'}),/rate/);
  assert.throws(()=>rate.normalize({quotedRate:'0.00000001',rateBaseUnits:'1000'}),/precision/);
 });
+test('reversed pairs keep the exact original rate and use the opposite buy or sell side',()=>{
+ const saved={_id:'rate-id',revision:2,fromCurrency:'USD',toCurrency:'UGX',side:'buy',rateDecimal:'3700'};
+ const reverse=rate.orient(saved,'UGX','USD');
+ assert.equal(reverse.reciprocal,true);
+ assert.equal(reverse.side,'sell');
+ assert.equal(reverse._id,saved._id);
+ assert.equal(reverse.revision,2);
+ assert.equal(reverse.rateDecimal,'0.00027027027027027027');
+ assert.equal(rate.display(reverse.rateDecimal,'UGX').rate,'0.27027027027027027');
+ assert.equal(rate.convert(3700n,'UGX','USD',reverse),100n);
+ assert.equal(rate.convert(100n,'USD','UGX',saved),3700n);
+ const explicit={fromCurrency:'UGX',toCurrency:'USD',side:'sell',rateDecimal:'0.000271'};
+ assert.deepEqual(rate.reciprocalPairs([saved,explicit]),[saved,explicit]);
+});

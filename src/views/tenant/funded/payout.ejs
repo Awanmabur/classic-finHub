@@ -51,7 +51,7 @@
         <select class="control" name="rateChoice">
          <option value="">Pay in the collected currency</option>
          <% rates.forEach(rate=>{ const display=data.rateDisplay(rate.rateDecimal,rate.fromCurrency); %>
-          <option value="<%= rate._id %>:<%= rate.revision %>:<%= rate.rateDecimal %>" <%= drawers[0].rateChoice===String(rate._id)+':'+rate.revision+':'+rate.rateDecimal?'selected':'' %>><%= label(rate.fromCurrency) %> → <%= label(rate.toCurrency) %> · Buy · <%= display.text %> = <%= display.rate %> <%= label(rate.toCurrency) %></option>
+          <option value="<%= rate._id %>:<%= rate.revision %>:<%= rate.rateDecimal %>" <%= drawers[0].rateChoice===String(rate._id)+':'+rate.revision+':'+rate.rateDecimal?'selected':'' %>><%= label(rate.fromCurrency) %> → <%= label(rate.toCurrency) %> · Buy · <%= display.text %> <%= rate.reciprocal?'≈':'=' %> <%= display.rate %> <%= label(rate.toCurrency) %></option>
          <% }) %>
         </select>
        </label>

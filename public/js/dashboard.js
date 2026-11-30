@@ -283,10 +283,10 @@
   document.querySelectorAll('[data-mobile-money-form]').forEach(form => initialiseMobileMoneyForm(form));
 
   const operationBindings = new WeakSet();
-  const operationMinor = (text,scale) => {
-    if(!/^(?:0|[1-9]\d{0,8})(?:\.\d{1,8})?$/.test(String(text||'')))return null;
+  const operationMinor = (text,scale,maxWholeDigits=9) => {
+    if(!/^(?:0|[1-9]\d{0,9})(?:\.\d{1,8})?$/.test(String(text||'')))return null;
     const [whole,part='']=String(text).split('.');
-    if(part.length>scale)return null;
+    if(part.length>scale||whole.length>maxWholeDigits)return null;
     return BigInt(whole)*10n**BigInt(scale)+BigInt(part.padEnd(scale,'0')||'0');
   };
   const operationAmount = (amount,code) => {
@@ -460,7 +460,9 @@
         setDestinations();
         const from=fromField.value,to=toField.value;
         const pair=[...rate.options].filter(option=>option.value&&option.dataset.from===from&&option.dataset.to===to);
-        const available=pair.filter(option=>expiry(option)>now+minValidityMs);
+        const unexpired=pair.filter(option=>expiry(option)>now+minValidityMs);
+        const directSides=new Set(unexpired.filter(option=>option.dataset.reverse!=='true').map(option=>option.dataset.side));
+        const available=unexpired.filter(option=>option.dataset.reverse!=='true'||!directSides.has(option.dataset.side));
         for(const option of rate.options){if(option.value)option.hidden=option.disabled=!available.includes(option);}
         if(!available.some(option=>option.value===rate.value))rate.value=available[0]?.value||'';
         const option=rate.selectedOptions[0];
@@ -485,10 +487,12 @@
         }
         rate.setCustomValidity(!rate.value?problem:validity&&!validity.value?'Choose a rate with sufficient remaining validity.':'');
         const source=from?operationMinor(form.elements.namedItem('amount').value,from==='UGX'?0:2):null;
-        const scaled=option?.dataset.rate?operationMinor(option.dataset.rate,8):null;
+        const scaled=option?.dataset.rate?operationMinor(option.dataset.rate,8,10):null;
         commission?.setCustomValidity('');
         if(source===null||source<=0n||scaled===null||scaled<=0n||!to){output.textContent='—';return;}
-        const numerator=source*scaled*10n**BigInt(to==='UGX'?0:2),denominator=100000000n*10n**BigInt(from==='UGX'?0:2);
+        const inverse=option.dataset.reverse==='true';
+        const numerator=source*(inverse?100000000n:scaled)*10n**BigInt(to==='UGX'?0:2);
+        const denominator=(inverse?scaled:100000000n)*10n**BigInt(from==='UGX'?0:2);
         const converted=(numerator+denominator/2n)/denominator,fee=operationMinor(commission?.value||'0',to==='UGX'?0:2),operation=form.elements.namedItem('operation')?.value||'quote';
         const invalidFee=fee===null||fee>converted||operation==='buy'&&fee===converted;
         if(commission&&invalidFee)commission.setCustomValidity(fee===null?'Enter a commission in the settlement currency’s precision.':operation==='buy'?'Commission must leave a positive amount for the customer.':'Commission cannot exceed the quoted settlement amount.');

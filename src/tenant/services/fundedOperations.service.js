@@ -527,7 +527,7 @@ async function payoutContext(conn,tenant,actor,state){
   const rate=fxRates.find(candidate=>candidate.toCurrency===account.currency);
   if(account.currency!==source.currency&&!rate)return [];
   let payoutMinor;
-  try{payoutMinor=rate?convertPayout(amount,source.currency,account.currency,rate):amount;}
+  try{payoutMinor=rate?require('./forex.service').convertedWithRate(amount,rate):amount;}
   catch(error){
    if(error.status!==400)throw error;
    amountIssues.add('The converted payout in '+currencyLabel(account.currency)+' is outside the supported amount range.');
@@ -544,17 +544,13 @@ function payoutRateDirection(branchId,fromCurrency,toCurrency){
  return {branchId,fromCurrency,toCurrency,side:'buy',minRemainingMs:payoutRateWindowMs};
 }
 function payoutRateChoice(rate){return `${rate._id}:${rate.revision}:${rate.rateDecimal}`;}
-function convertPayout(amount,fromCurrency,toCurrency,rate){
- const forex=require('./forex.service');
- return forex.converted(amount,fromCurrency,toCurrency,forex.rateScaled(rate.rateDecimal));
-}
 async function requestPayout(conn,tenant,actor,input={}){
  const v=formInput(input),current=await context(conn,tenant,actor,'money_transfer','money_transfer.payout');await prepareIndexes(conn);
  const Execution=fundedModels(conn).execution,tokenHash=pin.tokenHash(input.verificationToken);
  const prior=await Execution.findOne({idempotencyKey:v.idempotencyKey,createdBy:actor.id,action:'transfer_payout',...scope(current.actor)}).select('+verificationDigest').lean();
  if(prior){if(prior.evidenceReference!==v.evidenceReference||prior.note!==v.note||prior.verificationDigest!==tokenHash||
   (input.payoutAccountId&&String(prior.accounts.payoutAccountId)!==id(input.payoutAccountId))||
-  String(prior.payoutFx?.rateId||'')!==String(input.rateChoice||'').split(':')[0])
+  (prior.payoutFx?`${prior.payoutFx.rateId}:${prior.payoutFx.rateVersion}:${prior.payoutFx.rateDecimal}`:'')!==String(input.rateChoice||''))
   throw fail('Payout request reference was reused with changed details',409);return {execution:prior,duplicate:true,sameBranch:String(prior.sourceSnapshot?.branchId)===String(prior.branchId)};}
  try{return await transaction(conn,async session=>{
   const authorization=await auth.fenceAction(conn,session,actor,current.tenant,'money_transfer','money_transfer.payout');
@@ -582,9 +578,10 @@ async function requestPayout(conn,tenant,actor,input={}){
    const {status,rate}=await exchangeRates.find(conn,{...direction,session});
    if(status!=='active')throw exchangeRates.problem(status,direction);
    if(input.rateChoice!==payoutRateChoice(rate))throw exchangeRates.problem('changed',direction);
-   const payoutMinor=convertPayout(BigInt(snapshot.amountMinor),snapshot.currency,selected.currency,rate);
+   const payoutMinor=require('./forex.service').convertedWithRate(BigInt(snapshot.amountMinor),rate);
    payoutFx={targetCurrency:selected.currency,payoutMinor:String(payoutMinor),rateId:rate._id,
-    rateDecimal:rate.rateDecimal,rateVersion:rate.revision,rateExpiresAt:rate.expiresAt};
+    rateDecimal:rate.rateDecimal,rateVersion:rate.revision,rateExpiresAt:rate.expiresAt,
+    ...(rate.reciprocal?{rateSourceDecimal:rate.sourceRateDecimal}:{})};
   }else if(input.rateChoice)throw fail('A same-currency payout does not require a Forex conversion',400);
   const canonical={sourceType:'money_transfer',sourceId:String(source._id),sourceReference:source.reference,
    action:'transfer_payout',branchId:String(branch._id),createdBy:actor.id,accounts,

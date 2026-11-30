@@ -28,9 +28,11 @@
       const to=destination.selectedOptions[0]?.dataset.currency;
       const pair=choices.filter(option=>option.dataset.from===from&&option.dataset.to===to);
       const now=Date.now();
-      const active=pair.filter(option=>expiry(option)>now);
+      const usable=pair.filter(option=>expiry(option)>now);
+      const directSides=new Set(usable.filter(option=>option.dataset.reciprocal!=='yes').map(option=>option.dataset.side));
+      const active=usable.filter(option=>option.dataset.reciprocal!=='yes'||!directSides.has(option.dataset.side));
       for(const option of choices)option.hidden=option.disabled=!active.includes(option);
-      if(!active.some(option=>option.value===rate.value))rate.value=active.length===1?active[0].value:'';
+      if(!active.includes(rate.selectedOptions[0]))rate.selectedIndex=active.length===1?active[0].index:0;
       const rateMissing=Boolean(from&&to&&!active.length);
       const expired=rateMissing&&(expiredPairs.has(from+':'+to)||pair.some(option=>expiry(option)<=now));
       const pairLabel=label(from)+' → '+label(to);

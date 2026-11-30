@@ -9,6 +9,7 @@ const {forexRateModel,forexQuoteModel,branchModel,auditEventModel,ensureTenantIn
 const {reserveUsage}=require('../../platform/services/commercial.service');
 const mobile=require('./mobileMoney.service');
 const rateAvailability=require('./exchangeRateAvailability.service');
+const rateUnits=require('./forexRateUnits.service');
 const OID=/^[a-f\d]{24}$/i;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const {forexCurrencies:DECIMALS,currencyCodes}=require('../../config/currencies');
@@ -37,7 +38,12 @@ function minor(value,ccy){
 function converted(sourceMinor,from,to,rate){
  const n=sourceMinor*rate*10n**BigInt(DECIMALS[currency(to)]);
  const d=RATE_SCALE*10n**BigInt(DECIMALS[currency(from)]);
- const rounded=(n+d/2n)/d;
+ return checkConverted((n+d/2n)/d);
+}
+function convertedWithRate(sourceMinor,rate){
+ return checkConverted(rateUnits.convert(sourceMinor,rate.fromCurrency,rate.toCurrency,rate));
+}
+function checkConverted(rounded){
  if(rounded<=0n||rounded>100000000000000000n)throw fail('Quote would be too small or exceed the supported limit');
  return rounded;
 }
@@ -85,7 +91,9 @@ function quoteInput(input){
  const originRecordId=null;
  const operation=input?.operation||'quote';
  if(!['buy','sell','quote'].includes(operation))throw fail('Invalid exchange operation');
- const rateId=id(input?.rateId);const customerLabel=text(input?.customerLabel,'customer reference',2,120);
+ const [selectedRate,direction,...extra]=String(input?.rateId||'').split(':');
+ if(extra.length||direction!==undefined&&direction!=='reverse')throw fail('Invalid exchange rate selection');
+ const rateId=id(selectedRate),reverse=direction==='reverse',customerLabel=text(input?.customerLabel,'customer reference',2,120);
  const amount=text(input?.amount,'source amount',1,32);
  const note=text(input?.note===undefined||typeof input.note==='string'&&!input.note.trim()?`Forex ${operation} request`:input.note,'quote purpose',1,400);
  const validMinutes=Number(input?.validMinutes??15);
@@ -95,7 +103,7 @@ function quoteInput(input){
  // Parse the submitted historical charge for immutable idempotent retries.
  // The no-extra-fee policy is applied ONLY after looking up the same key.
  const commission=require('../pricing/apply').mode(input)?'0':input?.commission;
- return {rateId,customerLabel,amount,note,validMinutes,idempotencyKey,operation,originModule,originRecordId,capture:require('./operationCapture.service').parse('forex',{...input,commission})};
+ return {rateId,reverse,customerLabel,amount,note,validMinutes,idempotencyKey,operation,originModule,originRecordId,capture:require('./operationCapture.service').parse('forex',{...input,commission})};
 }
 async function proposeRate(conn,tenant,actor,input,{activate=false}={}){
  moduleAccess(tenant,actor,'forex.rate_manage');if(!operator(actor))throw fail('Only assigned Forex staff may propose rates',403);
@@ -126,9 +134,16 @@ async function finishRate(conn,session,current,actorId,decision,note,branch=null
    // An old rate without side is indicative; never infer a trade direction.
    const sameSide=side==='quote'?{side:{$in:['quote',null]}}:{side};
    if(side==='buy'||side==='sell'){
-    const opposite=await Rate.findOne({branchId:current.branchId,fromCurrency:current.fromCurrency,toCurrency:current.toCurrency,
-     side:side==='buy'?'sell':'buy',status:'active',expiresAt:{$gt:new Date()}}).session(session).lean();
-    if(opposite&&(side==='buy'?rateScaled(current.rateDecimal)>=rateScaled(opposite.rateDecimal):rateScaled(current.rateDecimal)<=rateScaled(opposite.rateDecimal)))
+    const from=current.fromCurrency,to=current.toCurrency;
+    const opposites=await Rate.find({branchId:current.branchId,status:'active',expiresAt:{$gt:new Date()},$or:[
+     {fromCurrency:from,toCurrency:to,side:side==='buy'?'sell':'buy'},
+     {fromCurrency:to,toCurrency:from,side}
+    ]}).session(session).lean();
+    const invalidSpread=opposites.some(opposite=>{
+     const effective=rateUnits.orient(opposite,from,to);
+     return !(side==='buy'?rateUnits.spreadIsValid(current,effective):rateUnits.spreadIsValid(effective,current));
+    });
+    if(invalidSpread)
      throw fail('Buying rate must be lower than selling rate for the same currency pair',409);
    }
    const newer=await Rate.exists({branchId:current.branchId,fromCurrency:current.fromCurrency,toCurrency:current.toCurrency,
@@ -170,12 +185,12 @@ function identical(existing,actor,branchId,v){return String(existing.createdBy)=
 function equivalent(existing,actor,branchId,v){return String(existing.createdBy)===String(actor.id)&&String(existing.branchId)===branchId&&
  (existing.operation||'quote')===(v.operation||'quote')&&(existing.originModule||'forex')===(v.originModule||'forex')&&
  String(existing.originRecordId||'')===String(v.originRecordId||'')&&require('./operationCapture.service').equivalent('forex',existing.capture,v.capture)&&
- String(existing.rateId)===v.rateId&&existing.customerLabel===v.customerLabel&&existing.note===v.note&&
+ String(existing.rateId)===v.rateId&&Boolean(existing.sourceRateDecimal)===v.reverse&&existing.customerLabel===v.customerLabel&&existing.note===v.note&&
  existing.sourceMinor.toString()===v.sourceMinor.toString()&&existing.validMinutes===v.validMinutes;}
 function quoteEconomics(input,rate){
  if(['buy','sell'].includes(input.operation)&&(!currencyCodes.includes(rate.fromCurrency)||!currencyCodes.includes(rate.toCurrency)))throw fail('Buy and sell operations require currencies supported by the funds books',409);
  const sourceMinor=minor(input.amount,rate.fromCurrency);
- const targetMinor=converted(sourceMinor,rate.fromCurrency,rate.toCurrency,rateScaled(rate.rateDecimal));
+ const targetMinor=convertedWithRate(sourceMinor,rate);
  const proposedFee=require('./operationCapture.service').commissionMinor(input.capture,rate.toCurrency);
  if(proposedFee>targetMinor)throw fail('Commission / fee cannot exceed the quoted settlement amount');
  if(input.operation==='buy'&&proposedFee===targetMinor)throw fail('Commission must leave a positive customer settlement amount');
@@ -198,19 +213,26 @@ async function createQuote(conn,tenant,actor,input){
   const authorization=await financialAuth.fenceAction(conn,session,actor,tenant,'forex','forex.quotes.create',{branchId});
   if(v.originModule!=='forex'&&!hasModuleForUser(authorization.tenant,authorization.actor,v.originModule))
    throw fail('Source module assignment changed. Refresh the exchange form.',403);
-  const Rate=forexRateModel(conn);const now=new Date();
-  const rate=await Rate.findOneAndUpdate({_id:v.rateId,branchId,status:'active',...(v.operation==='quote'?{}:{side:v.operation}),expiresAt:{$gt:new Date(now.getTime()+v.validMinutes*60000)}},
-   {$inc:{revision:1}},{session,new:true});
-  if(!rate){
-   const selected=await Rate.findOne({_id:v.rateId,branchId}).select('fromCurrency toCurrency side status expiresAt').session(session).lean();
-   if(!selected||v.operation!=='quote'&&selected.side!==v.operation)
-    throw Object.assign(fail('Choose a current exchange rate for this operation in your branch.',409),{code:'FX_RATE_MISSING'});
-   const state=selected.status==='active'
-    ? (new Date(selected.expiresAt)<=now?'expired':'expiring')
-    : selected.status==='expired'?'expired':'changed';
-   throw rateAvailability.problem(state,{fromCurrency:selected.fromCurrency,toCurrency:selected.toCurrency,
-    side:selected.side,minRemainingMs:v.validMinutes*60000});
+  const Rate=forexRateModel(conn),now=new Date(),minRemainingMs=v.validMinutes*60000;
+  const active={status:'active',expiresAt:{$gt:new Date(now.getTime()+minRemainingMs)}};
+  const sourceSide=v.reverse?rateUnits.oppositeSide(v.operation):v.operation;
+  const filter={_id:v.rateId,branchId};
+  const fenced=await Rate.findOneAndUpdate({...filter,...active,...(v.operation==='quote'?{}:{side:sourceSide})},
+   {$inc:{revision:1}},{session,new:true}).lean();
+  const selected=fenced||await Rate.findOne(filter).session(session).lean();
+  const rate=selected&&v.reverse?rateUnits.orient(selected,selected.toCurrency,selected.fromCurrency):selected;
+  if(!rate||v.operation!=='quote'&&rate.side!==v.operation)
+   throw Object.assign(fail('Choose a current exchange rate for this operation in your branch.',409),{code:'FX_RATE_MISSING'});
+  const side=rate.side||'quote';
+  const direction={fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,side,minRemainingMs,canSetRate:canSetRate(authorization.actor)};
+  if(!fenced){
+   const state=rate.status==='active'?(new Date(rate.expiresAt)<=now?'expired':'expiring'):
+    rate.status==='expired'?'expired':'changed';
+   throw rateAvailability.problem(state,direction);
   }
+  const directSide=side==='quote'?{$in:['quote',null]}:side;
+  if(v.reverse&&await Rate.exists({branchId,...active,fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,side:directSide}).session(session))
+   throw rateAvailability.problem('changed',direction);
   const {sourceMinor,targetMinor}=quoteEconomics(v,rate);
   // Do not apply legacy "additional commission" pricing on new direct Forex.
   // Historical quotes and their immutable captured fees are retained.
@@ -227,10 +249,12 @@ async function createQuote(conn,tenant,actor,input){
   [quote]=await Quote.create([{reference:`FX-${crypto.randomBytes(12).toString('hex').toUpperCase()}`,
    idempotencyKey:v.idempotencyKey,branchId,createdBy:actor.id,customerLabel:v.customerLabel,operation:v.operation,originModule:v.originModule,originRecordId:v.originRecordId,capture:v.capture,pricing:v.pricing,rateId:rate._id,
    fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,rateDecimal:rate.rateDecimal,
+   sourceRateDecimal:rate.sourceRateDecimal,
    sourceMinor:String(sourceMinor),targetMinor:String(targetMinor),note:v.note,validMinutes:v.validMinutes,
    expiresAt:new Date(now.getTime()+v.validMinutes*60000)}],{session});
   await auditEventModel(conn).create([{action:'forex.quote.created',actorId:actor.id,targetId:quote._id,
-   metadata:{branchId,reference:quote.reference,operation:v.operation,originModule:v.originModule,originRecordId:v.originRecordId||undefined,pair:`${rate.fromCurrency}/${rate.toCurrency}`}}],{session});
+   metadata:{branchId,reference:quote.reference,operation:v.operation,originModule:v.originModule,originRecordId:v.originRecordId||undefined,
+    pair:`${rate.fromCurrency}/${rate.toCurrency}`,...(v.reverse?{reciprocalRateId:String(rate._id),sourceRateDecimal:rate.sourceRateDecimal}:{})}}],{session});
  });return {quote,duplicate:false};}
  catch(e){if(e.code===11000){const found=await Quote.findOne({idempotencyKey:v.idempotencyKey}).lean();
   if(found&&equivalent(found,actor,branchId,{...v,sourceMinor:minor(v.amount,found.fromCurrency)}))return {quote:found,duplicate:true};
@@ -312,7 +336,9 @@ async function entryRateChoices(conn,tenant,actor,branch){
   listRates(conn,tenant,actor,{status:'active',branchId}),
   expiredRatePairs(conn,branchId)
  ]);
- return {rates:rates.filter(rate=>enabledRate(branch,rate)),expiredPairs:expiredPairs.filter(pair=>enabledRate(branch,pair))};
+ const directRates=rates.filter(rate=>enabledRate(branch,rate));
+ return {rates:[...directRates,...directRates.map(rate=>rateUnits.orient(rate,rate.toCurrency,rate.fromCurrency))],
+  expiredPairs:rateUnits.reciprocalPairs(expiredPairs.filter(pair=>enabledRate(branch,pair)))};
 }
 async function rateReviewQueue(conn,tenant,actor){
  moduleAccess(tenant,actor,'forex.rate_review');if(!reviewer(actor))throw fail('Independent reviewer required',403);
@@ -374,5 +400,5 @@ async function reportRows({conn,filters,scope,dateRange}){
 }
 const unavailable=require('../../utils/unavailableOperation');
 const buy=()=>unavailable('forex currency purchase');const sell=()=>unavailable('forex currency sale');
-module.exports={fail,id,text,currency,rateScaled,minor,converted,amountLabel,enabledRate,moduleAccess,operator,reviewer,canSetRate,branchScope,quoteScope,branchFor,
+module.exports={fail,id,text,currency,rateScaled,minor,converted,convertedWithRate,amountLabel,enabledRate,moduleAccess,operator,reviewer,canSetRate,branchScope,quoteScope,branchFor,
  rateInput,quoteInput,quoteEconomics,proposeRate,decideRate,retireRate,createQuote,decideQuote,cancelQuote,listRates,entryRateChoices,expiredRatePairs,rateReviewQueue,listQuotes,recent,detail,quoteReviewQueue,expireDue,reportRows,buy,sell};

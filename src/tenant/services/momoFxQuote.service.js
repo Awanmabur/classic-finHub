@@ -2,6 +2,7 @@
 // Pure, read-only two-currency quote calculation. This does NOT post a journal,
 // confirm a provider payment or authorize cross-border currency dealing.
 const {currencies}=require('../../config/currencies');
+const {ratio}=require('./forexRateUnits.service');
 const MAX=999999999999999999n;
 function fail(message){return Object.assign(new Error(message),{status:400});}
 function iso(code){
@@ -12,14 +13,7 @@ function positiveMinor(value,label){
  if(typeof value!=='string'||!/^[1-9][0-9]{0,17}$/.test(value)||BigInt(value)>MAX)throw fail('Invalid '+label+' minor amount');
  return BigInt(value);
 }
-function rateParts(value){
- if(typeof value!=='string'||!/^(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,8})?$/.test(value))throw fail('Invalid approved exchange rate');
- const [whole,fraction='']=value.split('.');
- const n=BigInt(whole)*100000000n+BigInt(fraction.padEnd(8,'0'));
- if(n===0n)throw fail('Exchange rate must be positive');
- return n;
-}
-function quote(input,{now=Date.now()}={}){
+function quote(input,{now=Date.now(),sourceRateDecimal}={}){
  if(!input||typeof input!=='object'||Array.isArray(input))throw fail('Invalid exchange request');
  const {operation,providerCurrency,cashCurrency,providerAmountMinor,cashAmountMinor,rateDecimal,rateSide,rateId,rateVersion,approved,expiresAt}=input;
  if(!['withdraw_provider_receive_cash','deposit_cash_send_provider'].includes(operation))throw fail('Invalid exchange direction');
@@ -31,7 +25,9 @@ function quote(input,{now=Date.now()}={}){
    ||!Number.isSafeInteger(rateVersion)||rateVersion<1)throw fail('Current approved rate is required');
  if(typeof expiresAt!=='string'||!Number.isFinite(Date.parse(expiresAt))||Date.parse(expiresAt)<=now)
    throw fail('Approved exchange rate has expired');
- const rate=rateParts(rateDecimal);
+ let rate;
+ try{rate=ratio({rateDecimal,sourceRateDecimal});}
+ catch{throw fail('Invalid approved exchange rate');}
  // Rate convention: one whole provider unit equals rateDecimal whole cash units.
  // Deposit starts with the ACTUAL cash received. Convert inversely and round
  // the wallet payout to its native minor unit; never replace counted cash with
@@ -40,16 +36,16 @@ function quote(input,{now=Date.now()}={}){
  let n,cashMinor;
  if(depositFromCash){
   cashMinor=positiveMinor(cashAmountMinor,'cash');
-  const numerator=cashMinor*100000000n*10n**BigInt(currencies[foreign]);
-  const denominator=rate*10n**BigInt(currencies[cash]);
+  const numerator=cashMinor*rate.denominator*10n**BigInt(currencies[foreign]);
+  const denominator=rate.numerator*10n**BigInt(currencies[cash]);
   n=(numerator+denominator/2n)/denominator;
   if(n<=0n||n>MAX)throw fail('Cash amount converts to zero or exceeds provider limits');
   if(providerAmountMinor!==undefined&&positiveMinor(providerAmountMinor,'provider')!==n)
    throw fail('Provider amount does not match the approved cash-first deposit quote');
  }else{
   n=positiveMinor(providerAmountMinor,'provider');
-  const numerator=n*rate*10n**BigInt(currencies[cash]);
-  const denominator=100000000n*10n**BigInt(currencies[foreign]);
+  const numerator=n*rate.numerator*10n**BigInt(currencies[cash]);
+  const denominator=rate.denominator*10n**BigInt(currencies[foreign]);
   cashMinor=(numerator+denominator/2n)/denominator;
   if(cashMinor<=0n||cashMinor>MAX)throw fail('Calculated cash payout is out of range');
  }

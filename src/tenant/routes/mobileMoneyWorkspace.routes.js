@@ -239,7 +239,8 @@ module.exports=function routes({renderTenant}){
     }).select('currency treasuryAccountId').limit(100).lean(),
     require('../models').forexRateModel(req.tenantDb).aggregate([{$match:{
      branchId:req.operationBranch._id,
-     fromCurrency:{$in:walletCurrencies},toCurrency:{$in:currencies},
+     $or:[{fromCurrency:{$in:walletCurrencies},toCurrency:{$in:currencies}},
+      {fromCurrency:{$in:currencies},toCurrency:{$in:walletCurrencies}}],
      side:{$in:['buy','sell']},status:{$in:['active','expired']},reviewedBy:{$ne:null}
     }},{$sort:{expiresAt:-1,_id:-1}},{$group:{
      _id:{fromCurrency:'$fromCurrency',toCurrency:'$toCurrency',side:'$side',status:'$status'},
@@ -248,11 +249,15 @@ module.exports=function routes({renderTenant}){
    ]);
    const postingEnabled=process.env.CLASSICFIN_MOMO_FX_POSTING_ENABLED==='true';
    const exchangeRates=require('../services/exchangeRateAvailability.service');
+   const {oppositeSide}=require('../services/forexRateUnits.service');
    const now=new Date();
    const canSetRate=req.user.role==='Tenant Owner'&&hasPermission(req.user,'treasury.manage');
-   const statusOfRate=(fromCurrency,toCurrency,side)=>exchangeRates.classify(
+   const directRate=(fromCurrency,toCurrency,side)=>exchangeRates.classify(
     rates.filter(({_id})=>_id.fromCurrency===fromCurrency&&_id.toCurrency===toCurrency&&_id.side===side)
-     .map(({_id,expiresAt})=>({status:_id.status,expiresAt})),{now}
+     .map(({_id,expiresAt})=>({status:_id.status,expiresAt})),{now});
+   const statusOfRate=(fromCurrency,toCurrency,side)=>exchangeRates.preferred(
+    directRate(fromCurrency,toCurrency,side),
+    directRate(toCurrency,fromCurrency,oppositeSide(side))
    ).status;
    const pairs=wallets.flatMap(wallet=>cash.map(drawer=>{
     const crossCurrency=wallet.currency!==drawer.currency;

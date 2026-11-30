@@ -174,14 +174,16 @@ async function main(){
  assert(!missingPayoutCtx.payoutAccounts.some(a=>String(a._id)===String(sspCash._id)));
  assert(missingPayoutCtx.rateIssues.some(message=>/No Buy rate for UGX → SSP is set/.test(message)));
  await assert.rejects(funded.requestPayout(conn,tenant,owner,fxRequest),{status:409,code:'FX_RATE_MISSING'});
- const ugxSspRateProposal=await forex.proposeRate(conn,tenant,owner,{
-  fromCurrency:'UGX',toCurrency:'SSP',side:'buy',rateDecimal:'1.2',validHours:24,
-  note:'Independently checked cash-remittance exchange rate for genuine UGX to SSP payout'});
- const ugxSspRate=await forex.decideRate(conn,tenant,reviewer,ugxSspRateProposal._id,reviewData);
- const rateRef={_id:ugxSspRate._id};
+ const sspUgxRateProposal=await forex.proposeRate(conn,tenant,owner,{
+  fromCurrency:'SSP',toCurrency:'UGX',side:'sell',rateDecimal:'0.83333333',validHours:24,
+  note:'Independently checked SSP to UGX rate that can also fund reverse remittance payouts'});
+ const sspUgxRate=await forex.decideRate(conn,tenant,reviewer,sspUgxRateProposal._id,reviewData);
+ const rateRef={_id:sspUgxRate._id};
  const Rate=core.forexRateModel(conn).collection;
- const expiresAt=ugxSspRate.expiresAt;
- const payoutChoice={...fxRequest,rateChoice:`${ugxSspRate._id}:${ugxSspRate.revision}:${ugxSspRate.rateDecimal}`};
+ const expiresAt=sspUgxRate.expiresAt;
+ const initialPayoutCtx=await funded.payoutContext(conn,tenant,owner,fxMatched);
+ const reciprocalDrawer=initialPayoutCtx.payoutAccounts.find(a=>String(a._id)===String(sspCash._id));
+ const payoutChoice={...fxRequest,rateChoice:reciprocalDrawer.rateChoice};
  await Rate.updateOne(rateRef,{$set:{expiresAt:new Date(Date.now()-1000)}});
  const expiredPayoutCtx=await funded.payoutContext(conn,tenant,owner,fxMatched);
  assert(!expiredPayoutCtx.payoutAccounts.some(a=>String(a._id)===String(sspCash._id)));
@@ -193,7 +195,7 @@ async function main(){
  await assert.rejects(funded.requestPayout(conn,tenant,owner,payoutChoice),{status:409,code:'FX_RATE_EXPIRING'});
  await Rate.updateOne(rateRef,{$set:{expiresAt}});
  const fxPayoutCtx=await funded.payoutContext(conn,tenant,owner,fxMatched);
- assert(fxPayoutCtx.fxRates.some(r=>String(r._id)===String(ugxSspRate._id)));
+ assert(fxPayoutCtx.fxRates.some(r=>String(r._id)===String(sspUgxRate._id)&&r.reciprocal&&r.side==='buy'));
  assert.equal(fxPayoutCtx.payoutAccounts.find(a=>String(a._id)===String(sspCash._id)).payoutAmount,'SSP 12,000.00');
  const sspBefore=await book(sspCash),clearingBefore=await book(clearing);
  assert.equal(clearingBefore,10000n);
@@ -201,6 +203,11 @@ async function main(){
  assert.equal(fxPayout.sameBranch,true);
  assert.equal(String(fxPayout.execution.payoutFx.targetCurrency),'SSP');
  assert.equal(String(fxPayout.execution.payoutFx.payoutMinor),'1200000');
+ assert.equal(fxPayout.execution.payoutFx.rateSourceDecimal,sspUgxRate.rateDecimal);
+ assert((await funded.requestPayout(conn,tenant,owner,payoutChoice)).duplicate);
+ await assert.rejects(funded.requestPayout(conn,tenant,owner,{
+  ...payoutChoice,rateChoice:`${sspUgxRate._id}:${sspUgxRate.revision}:1.3`
+ }),{status:409},'a payout retry must preserve the displayed rate economics');
  assert.equal(await book(sspCash),sspBefore,'creating a payout request cannot release SSP funds');
  await assert.rejects(funded.finalizePayout(conn,tenant,owner,fxPayout.execution._id,{
   confirmRecipientVerified:'yes'}),{status:403},'a payout without physical handover confirmation cannot post');
@@ -469,6 +476,12 @@ async function main(){
  assert.deepEqual(staffDashboard.todayByCurrency.forex,[],'forex cashiers only see authorized receipts created by them');
  assert.equal(staffDashboard.todayByCurrency.banking,undefined);
  const expiryInput={...fxBankInput,idempotencyKey:crypto.randomUUID(),evidenceReference:'BANKFX-EXPIRED-'+nonce};
+ const currentSell=await core.forexRateModel(conn).findById(sellRate._id).lean();
+ const inverse=require('../src/tenant/services/forexRateUnits.service').orient(currentSell,'UGX','USD');
+ const inverseInput={...expiryInput,amount:'500',rateId:String(inverse._id),rateVersion:String(inverse.revision),
+  rateDecimal:inverse.rateDecimal,evidenceReference:'BANKFX-REVERSE-'+nonce};
+ await assert.rejects(bankFx.preview(conn,tenant,owner,branch,inverseInput),
+  {status:409,code:'FX_RATE_CHANGED'},'an explicit live Buy rate overrides the reverse Sell rate');
  await core.forexRateModel(conn).collection.updateOne({_id:ugxUsdRate._id},{$set:{expiresAt:new Date(Date.now()-1000)}});
  const expiredRate=error=>error.status===409&&error.code==='FX_RATE_EXPIRED'&&/UGX → USD has expired/.test(error.message);
  await assert.rejects(bankFx.preview(conn,tenant,owner,branch,expiryInput),expiredRate);
@@ -481,9 +494,22 @@ async function main(){
   ...expiryInput,sourceAccountId:String(usdAccount._id),destinationAccountId:String(sspAccount._id),rateId:null
  }),error=>error.status===409&&error.code==='FX_RATE_MISSING'&&/USD → SSP/.test(error.message));
  assert.equal(await core.ledgerJournalModel(conn).countDocuments(),journalBeforeDenied,'invalid rate cannot post either currency');
+ const fallback=await require('../src/tenant/services/exchangeRateAvailability.service').find(conn,{
+  branchId:branch._id,fromCurrency:'UGX',toCurrency:'USD',side:'buy'
+ });
+ assert.equal(fallback.status,'active');
+ assert.equal(String(fallback.rate._id),inverseInput.rateId);
+ const reversePreview=await bankFx.preview(conn,tenant,owner,branch,inverseInput);
+ assert.equal(reversePreview.destinationLabel,'USD 0.14');
+ assert((await bankFx.options(conn,tenant,owner,branch)).rates.some(r=>
+  String(r._id)===inverseInput.rateId&&r.reciprocal&&r.fromCurrency==='UGX'&&r.toCurrency==='USD'));
+ const reversePosted=await bankFx.convert(conn,tenant,owner,branch,inverseInput);
+ assert.equal(reversePosted.record.rateSourceDecimal,sellRate.rateDecimal);
+ assert.equal(await customerBook(accountA),2500n);
+ assert.equal(await customerBook(usdAccount),68n);
  for(const ccy of ['UGX','USD'])assert.equal((await ledger.trialBalance(conn,{branchId:String(branch._id),currency:ccy})).balanced,true);
  const logs=JSON.stringify(await core.auditEventModel(conn).find({}).lean());assert(!logs.includes(revealed.pin),'audit must never contain payout PIN');
- console.log('PASS: atomic customer deposits, native-currency manual finance, standalone Forex, atomic internal Banking FX, immediate PIN-verified UGX/SSP remittance payout, correct cross-module reports, idempotency, insufficient balance rollback, journal integrity and tenant/role isolation.');
+ console.log('PASS: atomic customer deposits, native-currency finance, standalone Forex, direct and reciprocal Banking FX, reciprocal PIN-verified remittance payout, correct cross-module reports, idempotency, rollback, journal integrity and tenant/role isolation.');
 }
 async function cleanup(){if(mongoose.connection.readyState===1&&mongoose.connection.name===platformName&&/^cfh_funded_probe_[a-f0-9]{16}$/.test(platformName)){for(const connection of connections)await connection.db.dropDatabase();await mongoose.connection.db.dropDatabase();}await mongoose.disconnect();}
 main().catch(error=>{console.error('FUNDED OPERATIONS INTEGRATION FAILED:',error.stack||error.message);process.exitCode=1;}).finally(()=>cleanup().catch(error=>{console.error('Funded scratch cleanup failed:',error.message);process.exitCode=1;}));

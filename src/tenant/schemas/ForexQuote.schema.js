@@ -18,6 +18,7 @@ const schema=new mongoose.Schema({
  rateId:{type:O,required:true,immutable:true},
  fromCurrency:{type:String,enum:forexCurrencyCodes,required:true,immutable:true},toCurrency:{type:String,enum:forexCurrencyCodes,required:true,immutable:true},
  rateDecimal:{type:String,required:true,immutable:true},
+ sourceRateDecimal:{type:String,immutable:true},
  sourceMinor:{type:mongoose.Schema.Types.Decimal128,required:true,immutable:true},
  targetMinor:{type:mongoose.Schema.Types.Decimal128,required:true,immutable:true},
  expiresAt:{type:Date,required:true,immutable:true},

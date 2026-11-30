@@ -12,6 +12,7 @@ const treasury=require('../treasury/service');
 const treasuryModels=require('../treasury/models');
 const forex=require('./forex.service');
 const rateAvailability=require('./exchangeRateAvailability.service');
+const rateUnits=require('./forexRateUnits.service');
 const currencySupport=require('./branchCurrency.service');
 const OID=/^[a-f0-9]{24}$/i;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -61,24 +62,34 @@ async function options(conn,tenant,actor,branch,filter={}){
   const key=String(row._id.accountId),sign=row._id.side==='credit'?1n:-1n;
   balances.set(key,(balances.get(key)||0n)+BigInt(String(row.amount))*sign);
  }
+ const directRates=rates.filter(rate=>forex.enabledRate(branch,rate));
+ const reciprocalRates=directRates.map(rate=>rateUnits.orient(rate,rate.toCurrency,rate.fromCurrency));
  return {accounts:selectedAccounts.map(account=>({...account,
   balanceMinor:String(balances.get(String(account.ledgerAccountId))||0n),
   balanceLabel:require('./mobileMoney.service').formatMoneyMinor(
    String(balances.get(String(account.ledgerAccountId))||0n),account.currency)
- })),rates:rates.filter(rate=>forex.enabledRate(branch,rate)),
-  expiredPairs:expiredPairs.filter(pair=>['buy','sell'].includes(pair.side)&&forex.enabledRate(branch,pair)),
+ })),rates:[...directRates,...reciprocalRates],
+  expiredPairs:expiredPairs.filter(pair=>['buy','sell'].includes(pair.side)&&forex.enabledRate(branch,pair))
+   .flatMap(pair=>[pair,{fromCurrency:pair.toCurrency,toCurrency:pair.fromCurrency}]),
   search,truncated};
 }
 async function approvedRate(conn,branch,source,destination,input,session=null){
  const pair={branchId:branch._id,fromCurrency:source.currency,toCurrency:destination.currency};
  const now=new Date();
  const side={$in:['buy','sell']};
- const selected=input.rateId?await core.forexRateModel(conn).findOne({
-  ...rateAvailability.pairFilter(pair.branchId,pair.fromCurrency,pair.toCurrency,side),_id:input.rateId
+ const sourceRate=input.rateId?await core.forexRateModel(conn).findOne({
+  _id:input.rateId,branchId:pair.branchId,reviewedBy:{$ne:null},side,
+  $or:[{fromCurrency:pair.fromCurrency,toCurrency:pair.toCurrency},
+   {fromCurrency:pair.toCurrency,toCurrency:pair.fromCurrency}]
  }).select('fromCurrency toCurrency side status rateDecimal revision expiresAt').session(session).lean():null;
+ const selected=sourceRate&&rateUnits.orient(sourceRate,pair.fromCurrency,pair.toCurrency);
  const state=selected?rateAvailability.classify([selected],{now}).status:'missing';
  if(state==='active'&&String(selected.revision)===String(input.rateVersion)&&
-  String(selected.rateDecimal)===String(input.rateDecimal))return selected;
+  String(selected.rateDecimal)===String(input.rateDecimal)){
+  if(!selected.reciprocal)return selected;
+  const current=await rateAvailability.find(conn,{...pair,side:selected.side,now,session});
+  if(current.status==='active'&&String(current.rate._id)===String(selected._id))return selected;
+ }
  if(state==='active'||state==='expired')throw rateAvailability.problem(state==='active'?'changed':state,{...pair,side:selected.side});
  const current=await rateAvailability.find(conn,{...pair,side,now,session});
  if(current.status==='active'&&!input.rateId)
@@ -129,7 +140,7 @@ async function preview(conn,tenant,actor,branch,input={}){
   throw fail('Both selected active accounts must belong to the same customer and use different currencies',409);
  const rate=await approvedRate(conn,branch,source,destination,{...input,rateId});
  const sourceMinor=forex.minor(input.amount,source.currency);
- const destinationMinor=forex.converted(sourceMinor,source.currency,destination.currency,forex.rateScaled(rate.rateDecimal));
+ const destinationMinor=forex.convertedWithRate(sourceMinor,rate);
  if(BigInt(source.balanceMinor)<sourceMinor)throw fail('Insufficient posted customer balance in the selected source account',409);
  return {source,destination,rate,sourceMinor:String(sourceMinor),destinationMinor:String(destinationMinor),
   sourceLabel:forex.amountLabel(sourceMinor,source.currency),
@@ -155,7 +166,8 @@ async function convert(conn,tenant,actor,branch,input={}){
   const sourceAmount=forex.minor(input.amount,prior.sourceCurrency);
   if(String(prior.createdBy)!==String(actor.id)||String(prior.sourceAccountId)!==sourceId||
      String(prior.destinationAccountId)!==destinationId||String(prior.rateId)!==rateId||
-     Number(prior.rateVersion)!==originalRateVersion||String(prior.sourceAmountMinor)!==String(sourceAmount)||
+     Number(prior.rateVersion)!==originalRateVersion||prior.rateDecimal!==input.rateDecimal||
+     String(prior.sourceAmountMinor)!==String(sourceAmount)||
      prior.evidenceReference!==voucher)throw fail('Exchange reference is already used for a different transaction',409);
   return {record:prior,duplicate:true};
  }
@@ -189,8 +201,7 @@ async function convert(conn,tenant,actor,branch,input={}){
    if(!srcLedger||!destLedger)throw fail('Bank customer liability mapping is invalid',503);
    const rate=await approvedRate(conn,branch,source,destination,{...input,rateId,rateVersion:originalRateVersion},session);
    const sourceMinor=forex.minor(input.amount,source.currency);
-   const destinationMinor=forex.converted(sourceMinor,source.currency,destination.currency,
-    forex.rateScaled(rate.rateDecimal));
+   const destinationMinor=forex.convertedWithRate(sourceMinor,rate);
    const available=await balance(conn,session,source.ledgerAccountId,branch._id,source.currency);
    if(available<sourceMinor)throw fail('Insufficient posted customer balance in the source currency',409);
    await checkTargetLiquidity(conn,session,active,destination.currency,destinationMinor);
@@ -218,6 +229,7 @@ async function convert(conn,tenant,actor,branch,input={}){
     sourceCurrency:source.currency,destinationCurrency:destination.currency,
     sourceAmountMinor:String(sourceMinor),destinationAmountMinor:String(destinationMinor),
     rateId:rate._id,rateSide:rate.side,rateVersion:rate.revision,rateDecimal:rate.rateDecimal,
+    ...(rate.reciprocal?{rateSourceDecimal:rate.sourceRateDecimal}:{}),
     journalBatchId:posting.batch._id,journalIds:posting.journalIds,postedAt:new Date()}],{session});
    await core.auditEventModel(conn).create([{action:'banking.fx.posted_internal',actorId:actor.id,targetId:record._id,
     metadata:{branchId:String(branch._id),sourceCurrency:source.currency,destinationCurrency:destination.currency,

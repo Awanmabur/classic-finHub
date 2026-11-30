@@ -48,7 +48,7 @@
       <label class="field">Approved exchange rate
        <select class="control" name="rateChoice" required aria-describedby="bankingFxRateStatus"><option value="">Choose currency pair and direction</option>
         <% data.rates.forEach(r=>{ %>
-         <option value="<%= r._id %>:<%= r.revision %>:<%= r.rateDecimal %>" data-from="<%= r.fromCurrency %>" data-to="<%= r.toCurrency %>" data-expires-at="<%= r.expiresAt?new Date(r.expiresAt).toISOString():'' %>"><% const quote=data.rateDisplay(r.rateDecimal,r.fromCurrency); %><%= label(r.fromCurrency) %> → <%= label(r.toCurrency) %> · <%= r.side==='buy'?'Buy':'Sell' %> · <%= quote.text %> = <%= quote.rate %> <%= label(r.toCurrency) %></option>
+         <option value="<%= r._id %>:<%= r.revision %>:<%= r.rateDecimal %>" data-from="<%= r.fromCurrency %>" data-to="<%= r.toCurrency %>" data-side="<%= r.side %>" data-reciprocal="<%= r.reciprocal?'yes':'no' %>" data-expires-at="<%= r.expiresAt?new Date(r.expiresAt).toISOString():'' %>"><% const quote=data.rateDisplay(r.rateDecimal,r.fromCurrency); %><%= label(r.fromCurrency) %> → <%= label(r.toCurrency) %> · <%= r.side==='buy'?'Buy':'Sell' %> · <%= quote.text %> <%= r.reciprocal?'≈':'=' %> <%= quote.rate %> <%= label(r.toCurrency) %></option>
         <% }) %>
        </select>
       </label>
@@ -76,7 +76,7 @@
       <tr><td><%= formatLocalDate(r.postedAt,r.branchId) %></td>
        <td><%= data.formatMoneyMinor(r.sourceAmountMinor,r.sourceCurrency) %></td>
        <td><%= data.formatMoneyMinor(r.destinationAmountMinor,r.destinationCurrency) %></td>
-       <td><% const rd=data.rateDisplay(r.rateDecimal,r.sourceCurrency); %><%= r.rateSide.toUpperCase() %> · <%= rd.text %> = <%= rd.rate %> <%= r.destinationCurrency %></td>
+       <td><% const rd=data.rateDisplay(r.rateDecimal,r.sourceCurrency); %><%= r.rateSide.toUpperCase() %> · <%= rd.text %> <%= r.rateSourceDecimal?'≈':'=' %> <%= rd.rate %> <%= r.destinationCurrency %></td>
        <td><%= r.evidenceReference %></td><td>Posted internally · no external bank payment</td>
       </tr>
      <% }) %></tbody>

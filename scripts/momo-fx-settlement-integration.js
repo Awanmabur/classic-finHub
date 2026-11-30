@@ -75,12 +75,15 @@ async function main(){
   'a missing rate is rejected even before anyone enters an amount');
  // The scratch tenant is subscribed to Mobile Money ONLY: no Forex module
  // and no provider or regulatory document workflow.
- for(const [side,quotedRate] of [['buy','900'],['sell','1000']]){
-  const rate=await mobileFxRates.setOwnerRate(conn,tenant,owner,branch,{
-   fromCurrency:'UGX',toCurrency:'SSP',side,rateBaseUnits:'1000',quotedRate,validHours:'3'});
-  assert.equal(rate.status,'active');
-  assert.equal(rate.rateDecimal,side==='buy'?'0.9':'1');
- }
+ const buy=await mobileFxRates.setOwnerRate(conn,tenant,owner,branch,{
+  fromCurrency:'UGX',toCurrency:'SSP',side:'buy',rateBaseUnits:'1000',quotedRate:'900',validHours:'3'});
+ const reverse=await mobileFxRates.setOwnerRate(conn,tenant,owner,branch,{
+  fromCurrency:'SSP',toCurrency:'UGX',side:'buy',rateBaseUnits:'1',quotedRate:'1',validHours:'3'});
+ assert.equal(buy.rateDecimal,'0.9');
+ assert.equal(reverse.status,'active');
+ await assert.rejects(mobileFxRates.setOwnerRate(conn,tenant,owner,branch,{
+  fromCurrency:'SSP',toCurrency:'UGX',side:'buy',rateBaseUnits:'1',quotedRate:'2',validHours:'3'
+ }),/Buy rate must be lower than Sell rate/);
  const checked=await preview(conn,tenant,owner,branch,rateCheck,{rateOnly:true});
  assert.equal(checked.rateSide,'buy');
  assert(checked.rateValidForMs>0);
@@ -126,6 +129,10 @@ async function main(){
  assert.equal(withdraw.q.cashAmountMinor,'9000');
  assert.deepEqual(await balances(),{wallet:'1100',drawer:'41000'});
  const deposit=await exercise('deposit_cash_send_provider','5000');
+ assert.equal(deposit.q.rateId,String(reverse._id));
+ assert.equal(deposit.q.rateReciprocal,true);
+ assert.equal(deposit.q.rateSide,'sell');
+ assert.equal(deposit.settled.record.rateSourceDecimal,'1');
  assert.equal(deposit.q.cashAmountMinor,'5000');
  assert.equal(deposit.q.providerAmountMinor,'50','cash-first preview calculates native UGX float correctly');
  assert.deepEqual(await balances(),{wallet:'1050',drawer:'46000'});

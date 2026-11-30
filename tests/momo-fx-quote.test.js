@@ -2,6 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {quote}=require('../src/tenant/services/momoFxQuote.service');
+const {orient}=require('../src/tenant/services/forexRateUnits.service');
 const base={
  providerCurrency:'UGX',cashCurrency:'SSP',providerAmountMinor:'100000',
  rateDecimal:'0.9',rateId:'aaaaaaaaaaaaaaaaaaaaaaaa',
@@ -36,6 +37,12 @@ test('reject negative, nonintegral and zero amounts',()=>{
 test('round exactly in minor units without floating point',()=>{
  const q=quote({...base,providerCurrency:'USD',cashCurrency:'SSP',providerAmountMinor:'101',rateDecimal:'0.505',operation:'withdraw_provider_receive_cash',rateSide:'buy'});
  assert.equal(q.cashAmountMinor,'51');
+});
+test('reciprocal withdrawal rounds the original fraction at a half-cent boundary',()=>{
+ const rate=orient({fromCurrency:'USD',toCurrency:'UGX',side:'sell',rateDecimal:'4400'},'UGX','USD');
+ const q=quote({...base,cashCurrency:'USD',providerAmountMinor:'22',rateDecimal:rate.rateDecimal,
+  rateSide:rate.side,operation:'withdraw_provider_receive_cash'},{sourceRateDecimal:rate.sourceRateDecimal});
+ assert.equal(q.cashAmountMinor,'1');
 });
 test('reject invalid, ambiguous or zero rate',()=>{
  for(const rateDecimal of ['0','-1','1e5','1.123456789','01','2.'])assert.throws(()=>quote({...base,operation:'withdraw_provider_receive_cash',rateSide:'buy',rateDecimal}),/rate/);

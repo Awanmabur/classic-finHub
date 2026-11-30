@@ -17,6 +17,7 @@ const executionSchema=new Schema({
   payoutMinor:{type:Schema.Types.Decimal128,required:true,immutable:true},
   rateId:{type:O,required:true,immutable:true},
   rateDecimal:{type:String,required:true,immutable:true},
+  rateSourceDecimal:{type:String,immutable:true},
   rateVersion:{type:Number,required:true,immutable:true},
   rateExpiresAt:{type:Date,required:true,immutable:true}
  },{_id:false,strict:'throw'}),default:null,immutable:true},

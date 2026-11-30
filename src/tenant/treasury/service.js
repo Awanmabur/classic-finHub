@@ -706,11 +706,10 @@ async function postCrossCurrencyTransferPayout(conn,session,authorization,execut
  if(new Date(fx.rateExpiresAt)<=new Date())throw exchangeRates.problem('expired',direction);
  const {status,rate}=await exchangeRates.find(conn,{...direction,session});
  if(status!=='active')throw exchangeRates.problem(status,direction);
- if(String(rate._id)!==String(fx.rateId)||rate.rateDecimal!==fx.rateDecimal||rate.revision!==fx.rateVersion)
+ if(String(rate._id)!==String(fx.rateId)||rate.rateDecimal!==fx.rateDecimal||rate.revision!==fx.rateVersion||
+  rate.sourceRateDecimal!==fx.rateSourceDecimal)
   throw exchangeRates.problem('changed',direction);
- const forex=require('../services/forex.service');
- const amount=forex.converted(BigInt(String(source.amountMinor)),source.currency,fx.targetCurrency,
-  forex.rateScaled(rate.rateDecimal));
+ const amount=require('../services/forex.service').convertedWithRate(BigInt(String(source.amountMinor)),rate);
  if(amount!==BigInt(String(fx.payoutMinor)))throw fail('Payout currency calculation or rate snapshot changed',409);
  const sourceBranch=String(source.branchId),targetBranch=String(execution.branchId);
  if(String(source.destinationBranchId||source.branchId)!==targetBranch)

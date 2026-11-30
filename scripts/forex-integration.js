@@ -36,7 +36,7 @@ async function main(){
     currency:'USD',priceMonthlyMinor:0,priceYearlyMinor:0,modules:[],limits:snapshot.limits,generation:1,status:'granted',
     periodStart:past,periodEnd:future,source:'manual_admin_grant'},
     moduleGrants:[{moduleKey:'forex',status:'granted',generation:1,periodStart:past,periodEnd:future,
-      currency:'USD',priceMonthlyMinor:11900,limits:{users:5,branches:1,recordsPerMonth:3}}]});
+      currency:'USD',priceMonthlyMinor:11900,limits:{users:5,branches:1,recordsPerMonth:4}}]});
    scratch.push({conn,tenant,branch});
   }
   const [a,b]=scratch;
@@ -71,6 +71,10 @@ async function main(){
   assert.equal(directSell.status,'active');
   assert.equal(String(directSell.reviewedBy),manager.id);
   assert.equal((await forexRateModel(a.conn).findById(sellRate._id)).status,'superseded');
+  const reverseRateInput={...rateInput,side:'sell',fromCurrency:'USD',toCurrency:'UGX'};
+  await assert.rejects(forex.proposeRate(a.conn,a.tenant,manager,{...reverseRateInput,rateDecimal:'3200'},directOptions),
+   error=>error.status===409&&/Buying rate must be lower/.test(error.message));
+  const directReverseSell=await forex.proposeRate(a.conn,a.tenant,manager,{...reverseRateInput,rateDecimal:'3700'},directOptions);
   await User.updateOne({_id:manager.id},{$set:{role:reviewer.role}});
   const inverted=await forex.proposeRate(a.conn,a.tenant,maker,{...rateInput,side:'sell',rateDecimal:'0.000200'});
   await assert.rejects(forex.decideRate(a.conn,a.tenant,reviewer,String(inverted._id),
@@ -82,15 +86,30 @@ async function main(){
   await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,{...quoteInput(),rateId:String(new mongoose.Types.ObjectId())}),
    error=>error.status===409&&error.code==='FX_RATE_MISSING');
   const rates=forexRateModel(a.conn);
+  const reverseInput={...quoteInput(),rateId:`${active._id}:reverse`,operation:'sell',amount:'5.50'};
+  await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,reverseInput),
+   error=>error.status===409&&error.code==='FX_RATE_CHANGED'&&/USD → UGX/.test(error.message));
+  await rates.collection.updateOne({_id:directReverseSell._id},{$set:{expiresAt:past}});
   await rates.collection.updateOne({_id:active._id},{$set:{expiresAt:past}});
   await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,quoteInput()),
    error=>error.status===409&&error.code==='FX_RATE_EXPIRED'&&/UGX → USD/.test(error.message));
-  assert((await forex.entryRateChoices(a.conn,a.tenant,maker,a.branch)).expiredPairs
-   .some(pair=>pair.fromCurrency==='UGX'&&pair.toCurrency==='USD'&&pair.side==='buy'));
+  await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,reverseInput),
+   error=>error.status===409&&error.code==='FX_RATE_EXPIRED'&&/USD → UGX/.test(error.message));
+  const rateChoices=await forex.entryRateChoices(a.conn,a.tenant,maker,a.branch);
+  assert(rateChoices.expiredPairs.some(pair=>pair.fromCurrency==='USD'&&pair.toCurrency==='UGX'&&pair.side==='sell'));
+  assert(rateChoices.expiredPairs.some(pair=>pair.fromCurrency==='UGX'&&pair.toCurrency==='USD'&&pair.side==='buy'));
+  assert(rateChoices.rates.some(rate=>rate.fromCurrency==='USD'&&rate.toCurrency==='UGX'&&rate.side==='sell'&&rate.sourceRateDecimal==='0.000275'&&String(rate._id)===String(active._id)));
   await rates.collection.updateOne({_id:active._id},{$set:{expiresAt:new Date(Date.now()+120000)}});
   await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,quoteInput()),
    error=>error.status===409&&error.code==='FX_RATE_EXPIRING'&&/UGX → USD/.test(error.message));
   await rates.collection.updateOne({_id:active._id},{$set:{expiresAt:active.expiresAt}});
+  const reversed=await forex.createQuote(a.conn,a.tenant,maker,reverseInput);
+  assert.equal(reversed.quote.fromCurrency,'USD');assert.equal(reversed.quote.toCurrency,'UGX');
+  assert.equal(reversed.quote.targetMinor.toString(),'20000');
+  assert.equal(reversed.quote.sourceRateDecimal,'0.000275');
+  assert.equal(String(reversed.quote.rateId),String(active._id));
+  assert.equal((await forex.createQuote(a.conn,a.tenant,maker,reverseInput)).duplicate,true);
+  await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,{...reverseInput,rateId:String(active._id)}),error=>error.status===409);
   await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,{...quoteInput(),operation:'sell'}),e=>e.status===409,
    'Sell must not accept an approved Buy rate');
   const input=quoteInput(),created=await forex.createQuote(a.conn,a.tenant,maker,input);
@@ -143,7 +162,7 @@ async function main(){
   assert.equal((await forex.detail(a.conn,a.tenant,maker,String(third.quote._id))).status,'expired');
   await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,{...quoteInput(),rateId:String(nextRate._id)}),e=>e.status===429);
   assert.equal(await forexQuoteModel(b.conn).countDocuments(),0);
-  assert.equal(await auditEventModel(a.conn).countDocuments({action:'forex.quote.created'}),3);
+  assert.equal(await auditEventModel(a.conn).countDocuments({action:'forex.quote.created'}),4);
   const reports=await forex.reportRows({conn:a.conn,filters:{},scope:{branchId:String(a.branch._id)}});
   assert(reports.some(r=>r.status==='approved_pending_execution'&&r.count===1));
   assert(reports.some(r=>r.status==='cancelled'&&r.count===1));
@@ -166,6 +185,7 @@ async function main(){
   assert.equal(await auditEventModel(a.conn).countDocuments({action:'forex.rate.retired',targetId:retired._id}),1);
   await User.updateOne({_id:maker.id},{$set:{role:maker.role}});
   console.log('PASS: Forex rates retire non-destructively, reject forged roles and repeats, and preserve historical pricing');
+  console.log('PASS: Reverse Forex uses the exact inverse, enforces expiry and spread rules, and defers to an active direct rate.');
   console.log('PASS: Forex rate approvals, rate supersession, exact quote snapshots, idempotency, quota, review, expiry, reports and tenant isolation');
  }finally{
   for(const slug of slugs){if(!/^probe-fx-[ab]-[a-f0-9]{16}$/.test(slug))throw Error('Unsafe scratch slug');

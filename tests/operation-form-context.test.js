@@ -30,7 +30,7 @@ test('banking entry requests only scoped choices and does not construct account 
 });
 test('forex entry reads its own approved rate board without quotations or approval queues',async t=>{
  t.mock.method(pricing,'context',async()=>[]);const forex=require('../src/tenant/services/forex.service');
- const rate={_id:'rate',status:'active',branchId:branch._id,fromCurrency:'USD',toCurrency:'UGX'};
+ const rate={_id:'rate',status:'active',branchId:branch._id,fromCurrency:'USD',toCurrency:'UGX',side:'sell',rateDecimal:'4000'};
  const expired={side:'buy',fromCurrency:'SSP',toCurrency:'USD'};
  const Rate={
   find(filter){
@@ -44,5 +44,8 @@ test('forex entry reads its own approved rate board without quotations or approv
  };
  for(const key of ['listQuotes','rateReviewQueue','quoteReviewQueue'])t.mock.method(forex,key,()=>assert.fail('Entry must not read histories or approval queues'));
  const {data}=await forms.context({models:{ForexRateV1:Rate}},tenant(),{...owner,viewBranchId:destination._id},branch,'forex_buy');
- assert.equal(data.workspaceOperation,'buy');assert.deepEqual(data.rates,[rate]);assert.deepEqual(data.expiredPairs,[expired]);
+ assert.equal(data.workspaceOperation,'buy');
+ assert.deepEqual(data.rates,[rate,{...rate,fromCurrency:'UGX',toCurrency:'USD',side:'buy',
+  rateDecimal:'0.00025',sourceRateDecimal:'4000',reciprocal:true}]);
+ assert.deepEqual(data.expiredPairs,[expired,{fromCurrency:'USD',toCurrency:'SSP',side:'sell',reciprocal:true}]);
 });

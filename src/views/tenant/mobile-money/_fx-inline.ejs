@@ -34,7 +34,7 @@
     <div class="summary">
      <div class="sumRow"><span><%= fxCashOut?'Customer sends via provider':'Customer receives via provider' %></span><b><%= fx.formatMoneyMinor(q.providerAmountMinor,q.providerCurrency) %></b></div>
      <div class="sumRow"><span><%= fxCashOut?'Customer receives cash':'Customer pays cash' %></span><b><%= fx.formatMoneyMinor(q.cashAmountMinor,q.cashCurrency) %></b></div>
-     <div class="sumRow"><span>Approved rate</span><b><%= fx.quoteRate.text %> = <%= fx.quoteRate.rate %> <%= q.cashCurrency %></b></div>
+     <div class="sumRow"><span><%= q.rateReciprocal?'Reverse of saved rate':'Approved rate' %></span><b><%= fx.quoteRate.text %> = <%= fx.quoteRate.rate %> <%= q.cashCurrency %></b></div>
      <div class="sumRow"><span>Wallet book change</span><b><%= fx.formatMoneyMinor(q.walletDeltaMinor,q.providerCurrency) %></b></div>
      <div class="sumRow"><span>Drawer book change</span><b><%= fx.formatMoneyMinor(q.cashDeltaMinor,q.cashCurrency) %></b></div>
      <div class="sumRow"><span>Rate expiry</span><b><%= formatLocalDate(q.rateExpiresAt,fx.selectedBranchId) %></b></div>

@@ -23,6 +23,7 @@ const recordSchema=new Schema({
  rateVersion:{type:Number,required:true,immutable:true},
  rateSide:{type:String,enum:['buy','sell'],required:true,immutable:true},
  rateDecimal:{type:String,required:true,immutable:true},
+ rateSourceDecimal:{type:String,immutable:true},
  providerEvidenceId:{type:String,required:true,immutable:true,maxlength:120},
  providerVerifiedAt:{type:Date,default:null,immutable:true},
  providerEvidenceKind:{type:String,enum:['signed_provider','operator_attested'],required:true,immutable:true},

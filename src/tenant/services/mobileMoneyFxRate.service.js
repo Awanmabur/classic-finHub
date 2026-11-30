@@ -34,12 +34,14 @@ async function setOwnerRate(conn,tenant,actor,branch,input){
   const active=await branchModel(conn).findOneAndUpdate({_id:branch._id,status:'active'},{$inc:{revision:1}},{session,new:true}).lean();
   if(!active||![v.fromCurrency,v.toCurrency].every(code=>require('./branchCurrency.service').supports(active,code)))
    throw fail('Both exchange currencies must be enabled on the branch',409);
-  const Rate=forexRateModel(conn),opposite=v.side==='buy'?'sell':'buy';
-  const other=await Rate.findOne({branchId:active._id,fromCurrency:v.fromCurrency,toCurrency:v.toCurrency,
-   side:opposite,status:'active',expiresAt:{$gt:new Date()}}).session(session).lean();
-  if(other){
-   const scaled=require('./forex.service').rateScaled;
-   if(v.side==='buy'?scaled(v.rateDecimal)>=scaled(other.rateDecimal):scaled(v.rateDecimal)<=scaled(other.rateDecimal))
+  const Rate=forexRateModel(conn),opposite=rateUnits.oppositeSide(v.side);
+  const counterparts=await Rate.find({branchId:active._id,status:'active',reviewedBy:{$ne:null},expiresAt:{$gt:new Date()},$or:[
+   {fromCurrency:v.fromCurrency,toCurrency:v.toCurrency,side:opposite},
+   {fromCurrency:v.toCurrency,toCurrency:v.fromCurrency,side:v.side}
+  ]}).session(session).lean();
+  for(const saved of counterparts){
+   const other=rateUnits.orient(saved,v.fromCurrency,v.toCurrency);
+   if(!(v.side==='buy'?rateUnits.spreadIsValid(v,other):rateUnits.spreadIsValid(other,v)))
     throw fail('Buy rate must be lower than Sell rate for this pair',409);
   }
   await Rate.updateMany({branchId:active._id,fromCurrency:v.fromCurrency,toCurrency:v.toCurrency,side:v.side,status:'active'},

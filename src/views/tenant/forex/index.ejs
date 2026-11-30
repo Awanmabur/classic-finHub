@@ -3,7 +3,7 @@
    const branchProblem = typeof operationBranchError === 'string' && operationBranchError ? operationBranchError : 'An active operating branch must be assigned to your account before creating records.';
    const actualForexCurrencies=[...new Set((data.currencyChoices||[]).map(option=>option.code))];
    const proposalCurrencies=[...actualForexCurrencies,...(actualForexCurrencies.includes('EUR')?[]:['EUR'])];
-   const approvedForexRates=(data.formRates||data.rates||[]).filter(rate=>rate.status==='active'&&new Date(rate.expiresAt)>new Date()); %>
+   const approvedForexRates=(data.rates||[]).filter(rate=>!rate.sourceRateDecimal&&rate.status==='active'&&new Date(rate.expiresAt)>new Date()); %>
 <section class="view show">
  <%- include('../../partials/operation-branch', {currentBranch, branchProblem, user}) %>
  <%- include('../partials/module-finance',{moduleKey:'forex'}) %>
@@ -17,7 +17,7 @@
   <div class="cardHead"><b>Set Buy/Sell or indicative rate</b><span>Active after saving</span></div><div class="cardBody" style="display:grid;gap:12px">
    <div class="row2"><label class="field">Source currency<select class="control" name="fromCurrency" data-forex-rate-source required><% proposalCurrencies.forEach((c,i)=>{ %><option value="<%= c %>" <%= i===0?'selected':'' %>><%= c==='EUR'?'EUR (quote only)':c==='KES'?'KSH':c %></option><% }) %></select></label><label class="field">Target currency<select class="control" name="toCurrency" required><% proposalCurrencies.forEach((c,i)=>{ %><option value="<%= c %>" <%= i===1?'selected':'' %>><%= c==='EUR'?'EUR (quote only)':c==='KES'?'KSH':c %></option><% }) %></select></label></div>
    <label class="field">Rate purpose<select class="control" name="side" required><option value="buy">Buy foreign currency from customer</option><option value="sell">Sell foreign currency to customer</option><option value="quote">Indicative quotation only</option></select></label>
-   <p class="tiny">Buying and selling have separate approved prices for the same pair. Choose two different currencies. Only enabled branch currencies can be exchanged in cash. EUR is for indicative quotes until EUR cash/ledger support is added.</p>
+   <p class="tiny">A rate also works in reverse, with Buy and Sell swapped. A current rate set for that direction takes priority. Only enabled branch currencies can be exchanged in cash. EUR is available for indicative quotes.</p>
    <div class="row2" data-forex-rate-editor>
     <label class="field">Quoted source amount
      <select name="rateBaseUnits" class="control" data-rate-basis required>
@@ -35,7 +35,7 @@
   </div></form><% } %>
  <div class="rowBtns"><a class="btn" href="<%= data.showRetiredRates?'/tenant/forex':'/tenant/forex?rates=retired' %>"><%= data.showRetiredRates?'Hide retired rates':'View retired rates' %></a></div>
  <% if(approvedForexRates.length){ %>
- <section class="card"><div class="cardHead"><b>Approved rate board</b><span>Provider verification not automatic</span></div><div class="cardBody tableWrap"><table><thead><tr><th>Pair</th><th>Purpose</th><th>Rate</th><th>State</th><th>Expires UTC</th><% if(data.canPropose){ %><th>Actions</th><% } %></tr></thead><tbody><% data.rates.filter(r=>r.status==='active' && new Date(r.expiresAt)>new Date()).forEach(r=>{ %><tr><td><%= r.fromCurrency %> → <%= r.toCurrency %></td><td><%= r.side==='buy'?'Buy':r.side==='sell'?'Sell':'Indicative' %></td><td><% const rd=data.rateDisplay(r.rateDecimal,r.fromCurrency); %><%= rd.text %> = <%= rd.rate %> <%= r.toCurrency %></td><td><%= r.status %></td><td><%= new Date(r.expiresAt).toISOString().slice(0,16).replace('T',' ') %></td><% if(data.canPropose){ %><td><% if(String(r.branchId)===String(currentBranchId)){ %>
+ <section class="card"><div class="cardHead"><b>Approved rate board</b><span>Provider verification not automatic</span></div><div class="cardBody tableWrap"><table><thead><tr><th>Pair</th><th>Purpose</th><th>Rate</th><th>State</th><th>Expires UTC</th><% if(data.canPropose){ %><th>Actions</th><% } %></tr></thead><tbody><% approvedForexRates.forEach(r=>{ %><tr><td><%= r.fromCurrency %> → <%= r.toCurrency %></td><td><%= r.side==='buy'?'Buy':r.side==='sell'?'Sell':'Indicative' %></td><td><% const rd=data.rateDisplay(r.rateDecimal,r.fromCurrency); %><%= rd.text %> = <%= rd.rate %> <%= r.toCurrency %></td><td><%= r.status %></td><td><%= new Date(r.expiresAt).toISOString().slice(0,16).replace('T',' ') %></td><% if(data.canPropose){ %><td><% if(String(r.branchId)===String(currentBranchId)){ %>
   <a class="btn" href="#forexRateProposalForm" data-replace-forex-rate data-from="<%= r.fromCurrency %>" data-to="<%= r.toCurrency %>" data-side="<%= r.side %>" data-rate="<%= r.rateDecimal %>">Replace rate</a>
   <% if(data.canRateReview){ %><details class="forexRetireAction"><summary>Retire</summary><form method="post" action="/tenant/forex/rates/<%= r._id %>/retire"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><label class="field">Reason<textarea class="control" name="note" minlength="12" maxlength="400" rows="2" required placeholder="Reason to remove this rate from active use"></textarea></label><button class="btn" type="submit">Retire rate</button></form></details><% } %>
   <% } %></td><% } %></tr><% }) %></tbody></table></div></section>

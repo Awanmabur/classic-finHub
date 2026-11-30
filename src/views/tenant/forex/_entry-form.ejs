@@ -5,7 +5,10 @@
    const operatingCurrencies=operation==='quote'?[...new Set([...bankCurrencies,'EUR'])]:bankCurrencies;
    const enabled=r=>[r.fromCurrency,r.toCurrency].every(code=>operatingCurrencies.includes(code))&&(operation==='quote'||r.side===operation);
    const consideredRates=(data.formRates||data.rates||[]).filter(r=>r.status==='active'&&String(r.branchId)===currentBranchId&&enabled(r));
-   const availableRates=consideredRates.filter(r=>new Date(r.expiresAt).getTime()>formTime+5*60000+1000);
+   const unexpiredRates=consideredRates.filter(r=>new Date(r.expiresAt).getTime()>formTime+5*60000+1000);
+   const rateKey=r=>[r.fromCurrency,r.toCurrency,r.side||'quote'].join(':');
+   const directRates=new Set(unexpiredRates.filter(r=>!r.sourceRateDecimal).map(rateKey));
+   const availableRates=unexpiredRates.filter(r=>!r.sourceRateDecimal||!directRates.has(rateKey(r)));
    const expiredPairs=(data.expiredPairs||[]).filter(enabled);
    const firstRate=availableRates[0];
    const fallbackPair=consideredRates[0]||expiredPairs[0];
@@ -33,7 +36,11 @@
   <label class="field">Foreign amount<input name="amount" class="control" inputmode="decimal" required placeholder="0"></label>
   <label class="field">Exchange rate<select name="rateId" class="control approvedRatePicker" required aria-describedby="approvedRateHelp">
    <option value="">Select active rate</option><% consideredRates.forEach(r=>{ %>
-    <option value="<%= r._id %>" data-from="<%= r.fromCurrency %>" data-to="<%= r.toCurrency %>" data-rate="<%= r.rateDecimal %>" data-side="<%= r.side||'quote' %>" data-expires-at="<%= new Date(r.expiresAt).toISOString() %>" <%= r===firstRate?'selected':'' %> <%= availableRates.includes(r)?'':'disabled' %>><% const rd=data.rateDisplay?data.rateDisplay(r.rateDecimal,r.fromCurrency):{text:'1 '+label(r.fromCurrency),rate:r.rateDecimal}; %><%= rd.text %> = <%= rd.rate %> <%= label(r.toCurrency) %> · <%= r.side==='buy'?'Buying':r.side==='sell'?'Selling':'Indicative' %></option>
+    <% const reverse=Boolean(r.sourceRateDecimal),base=reverse?r.toCurrency:r.fromCurrency,quote=reverse?r.fromCurrency:r.toCurrency;
+       const price=r.sourceRateDecimal||r.rateDecimal;
+       const rd=data.rateDisplay?data.rateDisplay(price,base):{text:'1 '+label(base),rate:price};
+       const target=rd.rate+' '+label(quote); %>
+    <option value="<%= r._id %><%= reverse?':reverse':'' %>" data-from="<%= r.fromCurrency %>" data-to="<%= r.toCurrency %>" data-rate="<%= price %>" data-reverse="<%= reverse %>" data-side="<%= r.side||'quote' %>" data-expires-at="<%= new Date(r.expiresAt).toISOString() %>" <%= r===firstRate?'selected':'' %> <%= availableRates.includes(r)?'':'disabled' %>><%= reverse?target:rd.text %> = <%= reverse?rd.text:target %> · <%= r.side==='buy'?'Buying':r.side==='sell'?'Selling':'Indicative' %><%= reverse?' · Reverse rate':'' %></option>
    <% }) %>
   </select></label>
  </div>

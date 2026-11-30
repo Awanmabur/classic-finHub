@@ -46,6 +46,9 @@ test('FX rates are exact fixed-point decimals and conversion does not use floati
  fail(()=>fx.minor('0.00','USD'),400);
  assert.equal(fx.converted(20000n,'UGX','USD',fx.rateScaled('0.000275')),550n);
  assert.equal(fx.converted(10001n,'KES','UGX',fx.rateScaled('29.40')),2940n);
+ const quoteRate=require('../src/tenant/services/forexRateUnits.service');
+ const inverse=quoteRate.orient({fromCurrency:'USD',toCurrency:'UGX',side:'buy',rateDecimal:'1200'},'UGX','USD');
+ assert.equal(fx.convertedWithRate(6n,inverse),1n,'the exact inverse rounds a half-cent once, at settlement precision');
  assert.equal(fx.amountLabel('550','USD'),'USD 5.50');
  assert.equal(fx.amountLabel('20000','UGX'),'UGX 20,000');
  for(const x of ['0','0.000000001','1e4','-1','1,234','1.234567891','Infinity'])fail(()=>fx.rateScaled(x),400);
@@ -65,6 +68,10 @@ test('Input validation requires valid pair, expiry, idempotency and explanations
  fail(()=>fx.rateInput({...rate,note:'tiny'}),400);
  const quote={rateId:branch,customerLabel:'Client label',amount:'1000',note:'Customer requested an indicative quote',validMinutes:'10',idempotencyKey:crypto.randomUUID()};
  assert.equal(fx.quoteInput(quote).validMinutes,10);
+ assert.equal(fx.quoteInput(quote).reverse,false);
+ assert.equal(fx.quoteInput({...quote,rateId:branch+':reverse'}).reverse,true);
+ assert.equal(fx.quoteInput({...quote,rateId:branch+':reverse'}).rateId,branch);
+ fail(()=>fx.quoteInput({...quote,rateId:branch+':reverse:override'}),400);
  fail(()=>fx.quoteInput({...quote,originModule:'banking',originRecordId:branch}),409);
  fail(()=>fx.quoteInput({...quote,originModule:'money_transfer',originRecordId:branch}),409);
  fail(()=>fx.quoteInput({...quote,originModule:'arbitrary_external_provider'}),409);
@@ -114,6 +121,23 @@ test('executable forex forms offer eligible approved pairs and a validity the se
  assert.match(indicative,/value="EUR"/);
  assert.match(indicative,/Indicative quotation/);
 });
+test('Forex forms use a reverse rate when the same-side direct rate is unavailable',async()=>{
+ const {orient}=require('../src/tenant/services/forexRateUnits.service');
+ const active={branchId:branch,status:'active',expiresAt:new Date(Date.now()+3600000)};
+ const stored={...active,_id:'507f1f77bcf86cd799439021',fromCurrency:'USD',toCurrency:'UGX',side:'buy',rateDecimal:'1200'};
+ const reverse=orient(stored,'UGX','USD');
+ const direct={...active,_id:'507f1f77bcf86cd799439022',fromCurrency:'UGX',toCurrency:'USD',side:'sell',rateDecimal:'0.0009'};
+ const locals={currentBranchId:branch,data:{workspaceOperation:'sell',currencyChoices:[{code:'UGX'},{code:'USD'}],idempotencyKey:crypto.randomUUID()}};
+ const template=path.join(__dirname,'../src/views/tenant/forex/_entry-form.ejs');
+ const render=(rates)=>ejs.renderFile(template,{...locals,data:{...locals.data,rates}});
+ const paired=await render([direct,reverse]);
+ assert.match(paired,new RegExp('value="'+direct._id+'"[^>]+selected'));
+ assert.match(paired,new RegExp('value="'+stored._id+':reverse"[^>]+data-rate="1200"[^>]+data-reverse="true"[^>]+disabled'));
+ const fallback=await render([{...direct,expiresAt:new Date(Date.now()+120000)},reverse]);
+ assert.match(fallback,new RegExp('value="'+stored._id+':reverse"[^>]+data-from="UGX"[^>]+data-to="USD"[^>]+selected'));
+ assert.match(fallback,/Reverse rate/);
+ assert.doesNotMatch(fallback,new RegExp('value="'+stored._id+'"'));
+});
 test('Tenant and branch access fail closed for unrelated roles and assignments',async()=>{
  const viewer=actor('Viewer'),op=actor('Forex Operator');
  await assert.rejects(fx.proposeRate(null,base,viewer,{}),{status:403});
@@ -129,7 +153,7 @@ test('Forex schemas prevent mutable rate and quote snapshots and enforce unique 
  const rate=require('../src/tenant/schemas/ForexRate.schema');
  const quote=require('../src/tenant/schemas/ForexQuote.schema');
  for(const name of ['fromCurrency','toCurrency','side','rateDecimal','expiresAt'])assert(rate.path(name).options.immutable);
- for(const name of ['fromCurrency','toCurrency','rateDecimal','sourceMinor','targetMinor','rateId','expiresAt'])assert(quote.path(name).options.immutable);
+ for(const name of ['fromCurrency','toCurrency','rateDecimal','sourceRateDecimal','sourceMinor','targetMinor','rateId','expiresAt'])assert(quote.path(name).options.immutable);
  assert.equal(quote.path('originModule').options.immutable,true);
  assert.equal(quote.path('originRecordId').options.immutable,true);
  assert(quote.indexes().some(([keys,options])=>keys.originRecordId===1&&options.unique&&options.partialFilterExpression?.status==='posted_manual'));

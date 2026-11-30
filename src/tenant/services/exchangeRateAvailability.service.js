@@ -2,6 +2,7 @@
 
 const {forexRateModel}=require('../models');
 const {currencyLabel}=require('../../config/currencies');
+const {orient,oppositeSide}=require('./forexRateUnits.service');
 
 function pairFilter(branchId,fromCurrency,toCurrency,side){
  return {branchId,fromCurrency,toCurrency,side,reviewedBy:{$ne:null}};
@@ -18,11 +19,23 @@ function classify(rates,{now=new Date(),minRemainingMs=0}={}){
  return expired?{status:'expired',rate:expired}:{status:'missing'};
 }
 
-async function find(conn,{branchId,fromCurrency,toCurrency,side,now,minRemainingMs=0,session=null}){
- const rates=await forexRateModel(conn).find({
-  ...pairFilter(branchId,fromCurrency,toCurrency,side),status:{$in:['active','expired']}
+function preferred(direct,reverse){
+ if(direct.status==='active')return direct;
+ if(reverse.status==='active'||direct.status==='missing'||(reverse.status==='expiring'&&direct.status==='expired'))return reverse;
+ return direct;
+}
+
+async function find(conn,{branchId,fromCurrency,toCurrency,side,now=new Date(),minRemainingMs=0,session=null}){
+ const Rate=forexRateModel(conn);
+ const load=(from,to,filter)=>Rate.find({
+  ...pairFilter(branchId,from,to,filter),status:{$in:['active','expired']}
  }).sort({status:1,expiresAt:-1,_id:-1}).limit(2).session(session).lean();
- return classify(rates,{now,minRemainingMs});
+ const direct=classify(await load(fromCurrency,toCurrency,side),{now,minRemainingMs});
+ if(direct.status==='active')return direct;
+ const reverseSide=side?.$in?{$in:side.$in.map(oppositeSide)}:oppositeSide(side);
+ const reverse=classify(await load(toCurrency,fromCurrency,reverseSide),{now,minRemainingMs});
+ if(reverse.rate)reverse.rate=orient(reverse.rate,fromCurrency,toCurrency);
+ return preferred(direct,reverse);
 }
 
 function isIssue(error){
@@ -48,4 +61,4 @@ function problem(status,{fromCurrency,toCurrency,side,minRemainingMs=0,canSetRat
  return Object.assign(new Error(messages[state]),{status:409,code:'FX_RATE_'+state.toUpperCase()});
 }
 
-module.exports={pairFilter,classify,find,problem,isIssue,remaining};
+module.exports={pairFilter,classify,preferred,find,problem,isIssue,remaining};

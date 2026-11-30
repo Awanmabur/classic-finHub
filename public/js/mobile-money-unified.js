@@ -234,7 +234,7 @@
      if(!watchExpiry(result,wc,dc))return;
      if(rateRow)rateRow.hidden=false;
      if(rateText)rateText.textContent='1,000 '+currencyLabel(wc)+' = '+(Number(result.rateDecimal)*1000).toLocaleString('en-US',{maximumFractionDigits:6})+
-      ' '+currencyLabel(dc)+' ('+result.rateSide+')';
+      ' '+currencyLabel(dc)+' ('+result.rateSide+')'+(result.rateReciprocal?' · Reverse of saved rate':'');
      if(result.financialPosting==='disabled'){
       showError('Cross-currency recording is currently unavailable. Use accounts in the same currency or contact support.');
       return;

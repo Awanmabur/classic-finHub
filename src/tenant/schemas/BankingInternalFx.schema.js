@@ -17,6 +17,7 @@ const schema=new Schema({
  destinationAmountMinor:{type:D,required:true,immutable:true},
  rateId:{type:O,required:true,immutable:true},rateSide:{type:String,enum:['buy','sell'],required:true,immutable:true},
  rateDecimal:{type:String,required:true,immutable:true},rateVersion:{type:Number,required:true,immutable:true},
+ rateSourceDecimal:{type:String,immutable:true},
  journalBatchId:{type:O,required:true,immutable:true},journalIds:{type:[O],required:true,immutable:true},
  state:{type:String,enum:['posted_internal'],default:'posted_internal',required:true,immutable:true},
  postedAt:{type:Date,required:true,immutable:true}

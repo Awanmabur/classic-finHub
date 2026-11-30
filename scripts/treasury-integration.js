@@ -7,15 +7,24 @@ const configured=new URL(process.env.MONGO_PLATFORM_URI||'mongodb://127.0.0.1:27
 if(process.env.NODE_ENV==='production'||configured.protocol!=='mongodb:'||!['localhost','127.0.0.1','[::1]'].includes(configured.hostname)||configured.host.includes(',')||configured.username||configured.password)throw Error('Treasury integration requires one unauthenticated loopback replica set');
 const nonce=crypto.randomBytes(7).toString('hex'),platformName=`cfh_treasury_probe_${nonce}`,slugs=[`treasury-a-${nonce}`,`treasury-b-${nonce}`];
 configured.pathname='/'+platformName;process.env.MONGO_PLATFORM_URI=configured.toString();process.env.NODE_ENV='test';
-const mongoose=require('mongoose'),{connectPlatformMongo,getTenantConnection}=require('../src/config/mongo');
+const mongoose=require('mongoose'),{getTenantConnection}=require('../src/config/mongo');
+const {options:mongoOptions}=require('../src/config/mongoOptions');
 const core=require('../src/tenant/models'),Tenant=require('../src/platform/models/Tenant'),commerce=require('../src/platform/services/commercial.service');
 const treasury=require('../src/tenant/treasury/service'),book=require('../src/tenant/treasury/models'),cash=require('../src/tenant/services/cashDrawer.service'),ledger=require('../src/tenant/services/ledger.service');
 const {permissionsFor}=require('../src/config/roles');let connections=[];
 const id=()=>String(new mongoose.Types.ObjectId()),owner={id:id(),name:'Treasury Owner',role:'Tenant Owner',permissions:['*'],authVersion:0},operator={id:id(),name:'Wallet Operator',role:'Mobile Money Operator',permissions:permissionsFor('Mobile Money Operator'),authVersion:0,allowedModules:['mobile_money','expenses']},reviewer={id:id(),name:'Independent Reviewer',role:'Reconciliation Officer',permissions:permissionsFor('Reconciliation Officer'),authVersion:0,allowedModules:['mobile_money','money_transfer','banking','forex','expenses']};
 const requestedAt=new Date(Date.now()-60000).toISOString();
 async function main(){
- await connectPlatformMongo();require('../src/config/mongoTopology').verifyReplicaPrimary(await mongoose.connection.db.admin().command({hello:1}));
+ console.log('Treasury preflight: connecting to the disposable replica set.');
+ mongoose.set('strictQuery',true);
+ mongoose.set('bufferCommands',false);
+ // The capped scratch server can be slow to connect or build indexes on a busy host.
+ await mongoose.connect(configured.toString(),{...mongoOptions(process.env),maxPoolSize:8,
+  connectTimeoutMS:15000,serverSelectionTimeoutMS:30000,waitQueueTimeoutMS:60000,socketTimeoutMS:120000});
+ require('../src/config/mongoTopology').verifyReplicaPrimary(await mongoose.connection.db.admin().command({hello:1}));
+ console.log('Treasury preflight: preparing scratch indexes.');
  await Tenant.createIndexes();connections=slugs.map(getTenantConnection);for(const conn of connections){await core.ensureTenantIndexes(conn);await book.ensure(conn);}
+ console.log('Treasury preflight: exercising account and posting workflows.');
  const [conn,other]=connections,modules=['mobile_money','money_transfer','banking','forex','expenses'];
  const terms=commerce.planSnapshot({...commerce.asPlanVersion({...require('../src/data/store').plans.find(p=>p.code==='enterprise'),code:'treasury_probe',modules}),status:'published'}),tenants=[];
  for(let i=0;i<2;i++){const slug=slugs[i];tenants.push(await Tenant.create({name:'Treasury isolated proof',slug,dbName:require('../src/config/tenantDatabaseName').tenantDbNameFromSlug(slug),owner:'Proof owner',email:`treasury-${i}-${nonce}@example.invalid`,plan:'treasury_probe',status:'active',setupStatus:'complete',enabledModules:modules,seatsReserved:3,branchCount:1,subscription:{...terms,status:'granted',source:'manual_admin_grant',generation:1,periodStart:new Date(Date.now()-86400000),periodEnd:new Date(Date.now()+86400000)}}));}

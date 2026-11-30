@@ -119,7 +119,7 @@ if ! [[ "$disk_free_kib" =~ ^[0-9]+$ ]] || [ "$disk_free_kib" -lt 2097152 ]; the
 fi
 chown 999:999 "$TEST_DB_DIR"
 chmod 0700 "$TEST_DB_DIR"
-docker run -d --rm --name "$TEST_DB_CONTAINER" --network host \
+docker run -d --name "$TEST_DB_CONTAINER" --network host \
   --read-only --user 999:999 \
   --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=128m \
   --mount "type=bind,src=$TEST_DB_DIR,dst=/data/db" \
@@ -163,7 +163,7 @@ test "$db_primary" = 1 || {
 }
 echo "Isolated scratch replica set is PRIMARY."
 image="$(docker inspect -f '{{.Image}}' classicfin-web-only)"
-docker run --rm --network host --read-only \
+if docker run --rm --network host --read-only \
   --tmpfs /tmp:rw,nosuid,nodev,size=128m \
   --cap-drop ALL --security-opt no-new-privileges \
   --user 1000:1000 \
@@ -172,7 +172,15 @@ docker run --rm --network host --read-only \
   --env SESSION_SECRET=isolated-account-release-test-only \
   --mount "type=bind,src=$STAGE,dst=/workspace,readonly" \
   --workdir /workspace --entrypoint /bin/sh "$image" \
-  -c 'test -r scripts/treasury-integration.js || { echo "Test source is unreadable inside container" >&2; exit 2; }; exec node scripts/treasury-integration.js'
+  -c 'test -r scripts/treasury-integration.js || { echo "Test source is unreadable inside container" >&2; exit 2; }; exec node scripts/treasury-integration.js'; then
+  echo "Treasury integration passed against the isolated replica set."
+else
+  result=$?
+  echo "=== DISPOSABLE MONGODB DIAGNOSTICS ===" >&2
+  docker inspect --format 'state={{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}}' "$TEST_DB_CONTAINER" >&2 || true
+  docker logs --tail 60 "$TEST_DB_CONTAINER" >&2 || true
+  exit "$result"
+fi
 
 echo "=== REMOVE DISPOSABLE TEST DATABASE ==="
 docker rm -f "$TEST_DB_CONTAINER" >/dev/null

@@ -156,10 +156,10 @@ async function reverseRecorded(conn,tenant,actor,recordId,input){
  return F.transact(conn,async session=>{
   const current=await F.access(conn,tenant,actor,'airtime','airtime.review',session);
   if(!['Tenant Owner','Branch Manager','Reconciliation Officer'].includes(current.actor.role))
-   throw F.fail('Independent authorized reviewer required',403);
+   throw F.fail('An authorized owner or supervisor is required for this airtime correction',403);
   const record=await models(conn).record.findOne({_id:id,tenantId:current.tenant._id,...F.scope(current.actor)}).session(session).lean();
   if(!record)throw F.fail('Airtime record cannot be corrected in your branch',404);
-  if(String(record.createdBy)===String(current.actor.id))
+  if(current.actor.role!=='Tenant Owner'&&String(record.createdBy)===String(current.actor.id))
    throw F.fail('Another authorized person must independently review an airtime correction',409);
   const earlier=await models(conn).correction.find({inventoryId:record.inventoryId,tenantId:current.tenant._id})
    .select('recordId').session(session).lean();
@@ -183,8 +183,8 @@ async function reverseRecorded(conn,tenant,actor,recordId,input){
   const reversal=await treasury.reverseMovements(conn,session,auth,{
    sourceType:'airtime',batchId:record.batchId,
    reversalSourceRef:'AIR:REV:'+id,
-   description:'Independent provider-confirmed airtime reversal: '+reason,
-   evidenceReference:reference});
+   description:'Provider-confirmed airtime reversal: '+reason,
+   evidenceReference:reference},current.actor.role==='Tenant Owner'?{ownerRetailCorrectionId:id}:{});
   const updated=await models(conn).inventory.findOneAndUpdate({_id:inventory._id,revision:inventory.revision},{
    $set:{costBalanceMinor:F.d(after),lastActivityAt:new Date()},$inc:{revision:1}
   },{session,new:true});

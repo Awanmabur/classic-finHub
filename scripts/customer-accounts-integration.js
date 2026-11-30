@@ -62,19 +62,35 @@ async function checkAccountPages(conn,tenant,owner,banker,bankerRow,account){
   assert.match(markup,/USD 123\.45/);
   const depositForm=markup.match(/<form method="post" action="\/tenant\/accounts\/[a-f0-9]+\/deposits"[^>]*>([\s\S]+?)<\/form>/)?.[1];
   assert(depositForm,'Deposit submission is available from the account page');
-  const submitted=await request(accountPath+'/deposits',{
+  assert.match(depositForm,/name="confirmActualMoney"/);
+  assert.doesNotMatch(depositForm,/Send to owner/);
+  const depositInput={
    _csrf:token(depositForm),amount:'5.25',cashAccountId:String(bank._id),
    evidenceReference:'BANK-DEPOSIT-2',note:'Received the deposit into the bank.',
    idempotencyKey:depositForm.match(/name="idempotencyKey" value="([^"]+)"/)[1],
    pricingMode:'configured',pricingPolicy:'default'
-  });
+  };
+  const executionModel=require('../src/tenant/funded/models').models(conn).execution;
+  const unchecked=await request(accountPath+'/deposits',depositInput);
+  assert.equal(unchecked.status,400);
+  assert.match(await unchecked.text(),/Confirm that the actual money and supporting evidence have been checked/);
+  assert.equal(await executionModel.exists({idempotencyKey:depositInput.idempotencyKey}),null,'Unchecked funds cannot leave a pending posting');
+  const submitted=await request(accountPath+'/deposits',{...depositInput,confirmActualMoney:'yes'});
   assert.equal(submitted.status,303,await submitted.text());
   assert.equal(submitted.headers.get('location'),accountPath+'#activity');
-  const pending=await (await request(accountPath)).text();
-  assert.match(pending,/Awaiting owner/);
-  assert.match(pending,/USD 123\.45/);
-  const executionId=pending.match(/href="\/tenant\/funded\/([a-f0-9]{24})"/)?.[1];
-  assert(executionId,'Pending deposit links to its review');
+  const posted=await (await request(accountPath)).text();
+  assert.match(posted,/USD 128\.70/);
+  assert.doesNotMatch(posted,/Awaiting owner|Customer money to check/);
+  assert.match(posted,/BANK-DEPOSIT-2|USD 5\.25/);
+  const execution=await executionModel.findOne({idempotencyKey:depositInput.idempotencyKey}).lean();
+  assert.equal(execution.status,'posted_manual');
+  assert.equal(execution.reviewedBy,null);
+  assert(await models.auditEventModel(conn).exists({targetId:execution._id,'metadata.evidenceMode':'cashier_final_posting'}));
+  const repeated=await request(accountPath+'/deposits',{...depositInput,confirmActualMoney:'yes'});
+  assert.equal(repeated.status,303,await repeated.text());
+  assert.equal(await executionModel.countDocuments({idempotencyKey:depositInput.idempotencyKey}),1);
+  assert.equal((await service.accountDetail(conn,tenant,banker,account._id)).balance.minor,'12870');
+  const executionId=String(execution._id);
   const details=await request('/tenant/funded/'+executionId);
   assert.equal(details.status,200);
   const detailsMarkup=await details.text();
@@ -88,22 +104,9 @@ async function checkAccountPages(conn,tenant,owner,banker,bankerRow,account){
   const ownerLogin=await request('/signin');
   const ownerLoggedIn=await request('/signin',{_csrf:token(await ownerLogin.text()),email:ownerRow.email,password});
   assert.equal(ownerLoggedIn.headers.get('location'),'/tenant/dashboard');
-  const ownerPending=await (await request(accountPath)).text();
-  assert.match(ownerPending,/Customer money to check/);
-  assert(ownerPending.includes('/tenant/accounts/deposits/'+executionId+'/resolve'));
-  const unchecked=await request('/tenant/accounts/deposits/'+executionId+'/resolve',{
-   ...resolution,_csrf:token(ownerPending),confirmActualMoney:'',returnTo:accountPath+'#pending-deposits'
-  });
-  assert.equal(unchecked.status,303,await unchecked.text());
-  assert.equal(unchecked.headers.get('location'),accountPath+'#pending-deposits');
-  assert.match(await (await request(accountPath)).text(),/Confirm that the actual money and supporting evidence have been checked/);
-  const resolved=await request('/tenant/accounts/deposits/'+executionId+'/resolve',{...resolution,_csrf:token(ownerPending)});
-  assert.equal(resolved.status,303,await resolved.text());
-  assert.equal(resolved.headers.get('location'),accountPath+'#activity');
-  const posted=await (await request(accountPath)).text();
-  assert.match(posted,/USD 128\.70/);
-  assert.doesNotMatch(posted,/Awaiting owner|Customer money to check/);
-  assert.match(posted,/BANK-DEPOSIT-2|USD 5\.25/);
+  const ownerView=await (await request(accountPath)).text();
+  assert.match(ownerView,/USD 128\.70/);
+  assert.doesNotMatch(ownerView,/Awaiting owner|Customer money to check/);
   const ownerDepositPage=await (await request(accountPath+'?action=deposit')).text();
   const ownerDepositForm=ownerDepositPage.match(/<form method="post" action="\/tenant\/accounts\/[a-f0-9]+\/deposits"[^>]*>([\s\S]+?)<\/form>/)?.[1];
   assert.match(ownerDepositForm,/confirmActualMoney/);

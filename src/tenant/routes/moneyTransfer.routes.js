@@ -21,9 +21,8 @@ function routes({renderTenant}){
    (require('../services/branchView.service').canViewBranches(req.user)||String(b._id)===String(req.user.branchId)));}
  router.get('/',requirePermission('money_transfer.view'),async(req,res,next)=>{
   try{
-   const [records,queue,availableBranches]=await Promise.all([
+   const [records,availableBranches]=await Promise.all([
     transfer.list(req.tenantDb,req.tenant,req.user,{}),
-    hasPermission(req.user,'money_transfer.review')&&reviewerRoles.has(req.user.role)?transfer.reviewQueue(req.tenantDb,req.tenant,req.user):[],
     branches(req)
    ]);
    const branchId=String(req.operationBranch?._id || '');
@@ -31,15 +30,14 @@ function routes({renderTenant}){
    renderTenant(req,res,'money-transfer/index','Money Transfer','Cashier-confirmed transfers, PIN-backed payouts and audited account balances.',{
     financeOverview:await require('../services/financeOverview.service').moduleOverview(req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey:'money_transfer'}),
      currencyChoices:require('../services/branchCurrency.service').options(req.operationBranch),selectedCurrency:req.operationBranch?require('../services/branchCurrency.service').resolve(req.operationBranch,req.query.currency):null,
-    records,queue,destinationBranches:(await branchService.list(req.tenant)).filter(branch=>branch.status==='active'&&String(branch._id)!==branchId),branches:availableBranches,selectedBranchId:selected?branchId:null,countryOptions:require('../../utils/selectionOptions').countryOptions(),
+    records,destinationBranches:(await branchService.list(req.tenant)).filter(branch=>branch.status==='active'&&String(branch._id)!==branchId),branches:availableBranches,selectedBranchId:selected?branchId:null,countryOptions:require('../../utils/selectionOptions').countryOptions(),
     canCreate:writeRoles.has(req.user.role)&&hasPermission(req.user,'money_transfer.create'),
     canFx:require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'forex')&&hasPermission(req.user,'forex.quotes.create'),
-    canReview:reviewerRoles.has(req.user.role)&&hasPermission(req.user,'money_transfer.review'),
     idempotencyKey:crypto.randomUUID(),formatMoneyMinor
    });
   }catch(e){next(e);}
  });
- router.get('/branch-balances',requirePermission('money_transfer.view'),async(req,res,next)=>{try{renderTenant(req,res,'money-transfer/branch-balances','Branch transfer balances','Outstanding dues from independently reviewed branch payouts.',await transfer.branchBalances(req.tenantDb,req.tenant,req.user));}catch(error){next(error);}});
+ router.get('/branch-balances',requirePermission('money_transfer.view'),async(req,res,next)=>{try{renderTenant(req,res,'money-transfer/branch-balances','Branch transfer balances','Outstanding balances from posted branch payouts.',await transfer.branchBalances(req.tenantDb,req.tenant,req.user));}catch(error){next(error);}});
  router.get('/contacts',requirePermission('money_transfer.view'),async(req,res,next)=>{
   try{const available=await branches(req),requested=req.viewBranchId?String(req.viewBranchId):String(req.operationBranch?._id || '');
    const selected=available.find(b=>String(b._id)===requested);
@@ -98,7 +96,7 @@ function routes({renderTenant}){
    res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Robots-Tag','noindex, nofollow');
    const businessTime=require('../../utils/businessTime');
    const timeZone=businessTime.forBranch((res.locals.viewBranches||[]).find(b=>String(b._id)===String(order.branchId))||req.operationBranch);
-   res.render('tenant/money-transfer/acknowledgement',{order,tenant:req.tenant,user:req.user,flash:require('../../utils/view').consumeFlash(req),identity:req.workspaceIdentity||await require('../workspace/service').receiptIdentity(req.tenantDb,req.tenant),
+   res.render('tenant/money-transfer/acknowledgement',{order,stage:require('../services/receiptPrint.service').transferStage(order),tenant:req.tenant,user:req.user,flash:require('../../utils/view').consumeFlash(req),identity:req.workspaceIdentity||await require('../workspace/service').receiptIdentity(req.tenantDb,req.tenant),
     businessTimeZone:timeZone,formatLocalDate:value=>businessTime.format(value,timeZone),
     formatMoneyMinor,assetVersion:res.locals.assetVersion});
   }catch(e){next(e);}
@@ -109,7 +107,7 @@ function routes({renderTenant}){
    const afterBalances=await require('../services/recordBalances.service').forRecord(req.tenantDb,req.tenant,req.user,'money_transfer',order);
    renderTenant(req,res,'money-transfer/detail','Transfer Request Details',
     'Recorded transfer collection and PIN-backed payout movements.',{
-     order,afterBalances,formatMoneyMinor,
+     order,receiptStage:require('../services/receiptPrint.service').transferStage(order),afterBalances,formatMoneyMinor,
      canFx:order.status==='collected_manual'&&
       require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'forex')&&
       hasPermission(req.user,'forex.quotes.create')&&

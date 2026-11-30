@@ -18,9 +18,8 @@ function routes({renderTenant}){
   (require('../services/branchView.service').canViewBranches(req.user)||String(b._id)===String(req.user.branchId)));}
  router.get('/',requirePermission('banking.view'),async(req,res,next)=>{
   try{
-   const [records,branches,queue]=await Promise.all([
-    bank.list(req.tenantDb,req.tenant,req.user),available(req),
-    bank.reviewer(req.user)&&hasPermission(req.user,'banking.review')?bank.reviewQueue(req.tenantDb,req.tenant,req.user):[]
+   const [records,branches]=await Promise.all([
+    bank.list(req.tenantDb,req.tenant,req.user),available(req)
    ]);
    const selectedId=String(req.operationBranch?._id || '');
    const branch=branches.find(b=>String(b._id)===selectedId);
@@ -28,13 +27,12 @@ function routes({renderTenant}){
    if(branch&&hasModuleForUser(req.tenant,req.user,'accounts')&&hasPermission(req.user,'accounts.view'))references.push(...await require('../customerAccounts/bankingBridge').choices(req.tenantDb,req.tenant,req.user,{branchId:selectedId}));
    renderTenant(req,res,'banking/index','Banking Requests','Complete cashier-confirmed internal movements on the actual funds accounts.',{
     financeOverview:await require('../services/financeOverview.service').moduleOverview(req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey:'banking'}),
-     records,branches,queue,references,selectedBranchId:branch?selectedId:null,
+     records,branches,references,selectedBranchId:branch?selectedId:null,
     currencyChoices:require('../services/branchCurrency.service').options(req.operationBranch),selectedCurrency:req.operationBranch?require('../services/branchCurrency.service').resolve(req.operationBranch,req.query.currency):null,
     canCreate:bank.operator(req.user)&&hasPermission(req.user,'banking.requests.create'),
     canFx:hasModuleForUser(req.tenant,req.user,'forex')&&hasModuleForUser(req.tenant,req.user,'accounts')&&
      hasPermission(req.user,'forex.quotes.create')&&hasPermission(req.user,'banking.requests.create')&&
      hasPermission(req.user,'accounts.view')&&hasPermission(req.user,'treasury.observe'),
-    canReview:bank.reviewer(req.user)&&hasPermission(req.user,'banking.review'),
     idempotencyKey:crypto.randomUUID(),formatMoneyMinor
    });
   }catch(e){next(e);}

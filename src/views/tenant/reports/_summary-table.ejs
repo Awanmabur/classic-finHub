@@ -1,6 +1,9 @@
 <%
  const compactTable=typeof compact!=='undefined'&&compact;
- const columns=compactTable?[
+ const profitOnly=typeof earningsOnly!=='undefined'&&earningsOnly;
+ const columns=profitOnly?[
+  ['netMinor','Profit / loss'],['incomeMinor','Posted income'],['expenseMinor','Posted expenses']
+ ]:compactTable?[
   ['netMinor','Profit / loss'],['count','Transactions'],['amountMinor','Transaction amount'],
   ['incomeMinor','Posted income'],['expenseMinor','Posted expenses']
  ]:[
@@ -27,7 +30,7 @@
      <% for(const [key,name] of columns){ const value=row[key]; %>
       <td role="cell">
        <% if(!compactTable){ %><span class="summaryReportColumnLabel" aria-hidden="true"><%= name %></span><% } %>
-       <span <% if(key==='netMinor'&&value!=null){ %>class="summaryReportProfit <%= String(value).startsWith('-')?'summaryReportLoss':'' %>"<% } %>><%= value==null?'—':key==='count'?numbers.format(value):data.formatMoney(value,row.currency) %></span>
+       <span <% if(key==='netMinor'&&value!=null){ %>class="summaryReportProfit <%= String(value).startsWith('-')?'summaryReportLoss':'' %>"<% } %>><%= value==null?(key==='netMinor'?'No posted earnings':'—'):key==='count'?numbers.format(value):data.formatMoney(value,row.currency) %></span>
       </td>
      <% } %>
     </tr>

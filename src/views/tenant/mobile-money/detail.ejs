@@ -8,7 +8,7 @@
    Cash amount: <%= money(data.record.cashCurrency,amountFromMinor(data.record.cashAmountMinor,data.record.cashCurrency)) %></p>
   <p class="tiny">One customer transaction, one set of cash/float journals, linked Forex details. External provider settlement remains separately verified.</p>
  </div></section><% } %>
-  <p class="tiny"><a class="btn" href="/tenant/mobile-money/<%= data.record._id %>/acknowledgement">Print internal acknowledgement</a> Not proof of payment or settlement.</p>
+  <p class="tiny"><a class="btn" href="/tenant/mobile-money/<%= data.record._id %>/acknowledgement"><%= data.postedReceipt?'Print receipt':'Print record' %></a></p>
   <section class="card"><div class="cardHead"><b>Recorded operation</b><span>Original financial details are retained</span><a class="btn" href="/tenant/mobile-money/history">History</a></div>
   <div class="cardBody"><div class="row3">
     <p><b>Network:</b> <%= data.record.network %></p>
@@ -78,6 +78,14 @@
     </div><p class="tiny">The actual balance is dated evidence from the network app, statement or SMS. Independent review confirms that observation; it does not provide a live provider balance. An internal void posts inverse book movements while retaining this original evidence.</p>
     <% }else{ %><p class="tiny">This historical entry predates the funded book. It does not establish an accurate wallet balance. Start from a dated, independently reviewed opening balance.</p><% } %>
   </div></section><% } %>
+  <% if(data.ownerCorrection){ %>
+  <section class="card workspaceSecondary" id="reconcile">
+    <div class="cardHead"><b>Reconcile transaction</b></div>
+    <div class="cardBody">
+      <% if(data.record.correctionReason && data.ownerCorrection.request.state==='requested'){ %><p><%= data.record.correctionReason %></p><% } %>
+      <%- include('_reconcile-form',{correction:data.ownerCorrection,action:'/tenant/mobile-money/'+data.record._id+'/reconcile'}) %>
+    </div>
+  </section><% } %>
   <% if(data.canRequestCorrection){ %>
   <section class="card" style="margin-top:14px"><div class="cardHead"><b>Request a correction</b><span>Original entry is preserved</span></div>
     <div class="cardBody"><form method="post" action="/tenant/mobile-money/<%= data.record._id %>/request-void">

@@ -34,7 +34,8 @@ test('General reports leads with distinct transactions and exact native profit a
   assert.match(html, /<strong>2<\/strong><span>recorded transactions across all modules/);
   assert.match(html, /recap-UGX[\s\S]*?<span>Posted profit<\/span>\s*<strong>UGX 150<\/strong>/);
   assert.match(html, /recap-USD[\s\S]*?<span>Posted loss<\/span>\s*<strong>USD -2\.30<\/strong>/);
-  assert.match(html, /recap-SSP[\s\S]*?<span>Posted profit \/ loss<\/span>\s*<strong>—<\/strong>/);
+  assert.match(html, /recap-SSP[\s\S]*?<span>Posted profit \/ loss<\/span>\s*<strong>No posted earnings<\/strong>/);
+  assert.match(html, /Posted income<\/dt><dd>UGX 200<\/dd>[\s\S]*Posted expenses<\/dt><dd>UGX 50<\/dd>/);
   assert.match(html, /By module and currency[\s\S]*?Income|By module and currency[\s\S]*?Posted income/);
   assert.match(html, /transactions\?from=2026-11-25&amp;to=2026-11-25/);
   assert.match(html, /summary\/export\.csv\?period=custom&amp;from=2026-11-25&amp;to=2026-11-25/);
@@ -61,4 +62,16 @@ test('staff activity does not render the owner recap or its export', async () =>
   assert.match(html, /name="from"/);
   assert.match(html, /Export activity CSV/);
   assert.doesNotMatch(html, /Business at a glance|Posted profit|Export summary CSV/);
+});
+
+test('General reports exposes scoped posted profit before recorded activity and balances', async () => {
+  const html = await render({ report: operations, postedProfit: {
+    byCurrency: [ugx], byModule: [{ ...ugx, moduleLabel: 'Mobile Money' }], formatMoney: amountLabel, currencyLabel
+  }, finance: { bookAssets: [{ currency: 'UGX', formatted: 'UGX 60,000' }] } });
+  assert.match(html, /Posted profit and loss[\s\S]*UGX 150[\s\S]*Mobile Money[\s\S]*UGX 150[\s\S]*Recorded activity[\s\S]*Current balances/);
+  assert.match(await render({ report: operations, postedProfit: { byCurrency: [], byModule: [] } }),
+    /No income or expenses were posted/);
+  const unavailable = await render({ report: operations, postedProfit: { unavailable: true } });
+  assert.match(unavailable, /Posted profit and loss is temporarily unavailable/);
+  assert.doesNotMatch(unavailable, /No income or expenses were posted/);
 });

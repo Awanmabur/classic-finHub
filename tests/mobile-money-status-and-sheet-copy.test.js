@@ -10,7 +10,7 @@ test('historical booked Mobile Money transactions no longer look like unposted a
  const activity=src('src/views/tenant/mobile-money/_activity.ejs');
  const history=src('src/views/tenant/mobile-money/history.ejs');
  const receipt=src('src/views/tenant/mobile-money/acknowledgement.ejs');
- for(const view of [detail,index,activity,history,receipt]){
+ for(const view of [detail,index,activity,history]){
   assert.match(view,/fundingState==='book_recorded'/);
   assert.match(view,/Recorded in books|Recorded in cash and float books/);
   assert.match(view,/status==='pending_verification'/);
@@ -20,7 +20,9 @@ test('historical booked Mobile Money transactions no longer look like unposted a
  assert.match(detail,/\['accepted','disputed'\]\.includes\(data\.record\.reviewState\)/);
  assert.doesNotMatch(detail,/Record status:<\/b>/);
  assert.match(history,/Internal record/);
- assert.match(receipt,/Network settlement/);
+ assert.match(receipt,/posted!=='undefined'&&posted/);
+ assert.match(receipt,/Recorded in cash and float books/);
+ assert.doesNotMatch(receipt,/NOT PROOF OF PAYMENT OR SETTLEMENT|PROVIDER NOT VERIFIED/);
  assert.doesNotMatch(receipt,/<dt>Internal status<\/dt>/);
  assert.doesNotMatch(receipt,/<dt>Internal review<\/dt>/);
 });
@@ -56,7 +58,7 @@ test('cash shifts label counted existing cash and do not require separate approv
  assert.match(closeForm,/name="physicalCountConfirmed" value="on" required/);
  assert.match(closeForm,/name="countedCash" required/);
  assert.match(closeForm,/Reconcile and close day/);
- assert.match(closeForm,/Send difference for review/);
+ assert.match(closeForm,/Save difference for owner/);
  assert.match(closeForm,/shift\.currency/);
  assert.doesNotMatch(closeForm,/name="openingCash"/);
 });

@@ -5,6 +5,7 @@ const { consumeFlash, flash, money, formatUtcDate } = require('../../utils/view'
 const requirePermission = require('../../middleware/requirePermission');
 const requireModule = require('../../middleware/requireModule');
 const mobile = require('../services/mobileMoney.service');
+const mobileCorrections=require('../treasury/mobileCorrections.routes');
 const exchangeRates=require('../services/exchangeRateAvailability.service');
 const {modules}=require('../../data/store');
 const {planForTenant,effectiveSubscription}=require('../../platform/services/commercial.service');
@@ -108,12 +109,11 @@ router.get('/dashboard', requirePermission('dashboard.view'), async (req,res,nex
 router.get('/mobile-money', requireModule('mobile_money'), requirePermission('mobile_money.view'), async (req,res,next)=>{
   try {
     const reportZone=await reportTimeZone.forRequest(req);
-    const canReview=hasPermission(req.user,'mobile_money.review')&&(req.user.role==='Tenant Owner'||req.user.branchId);
-    const reviewBranch=req.user.role==='Tenant Owner'?(require('../services/branchView.service').readScope(req.user).branchId||null):req.user.branchId;
+    const canReview=req.user.role!=='Tenant Owner'&&Boolean(req.user.branchId)&&hasPermission(req.user,'mobile_money.review');
     const [summary,branches,voidQueue,funds,pricingContext]=await Promise.all([
       mobile.getSummary(req.tenantDb,{...recordScope(req),timeZone:reportZone}),
       branchService.list(req.tenant),
-      canReview?mobile.getVoidQueue(req.tenantDb,req.user.id,25,reviewBranch):[],
+      canReview?mobile.getVoidQueue(req.tenantDb,req.user.id,25,req.user.branchId):[],
       req.operationBranch?require('../services/mobileMoneyFunds.service').context(req.tenantDb,req.tenant,req.user,req.operationBranch):null,
       require('../pricing/presentation').context(req.tenantDb,req.tenant,req.operationBranch,'mobile_money')
     ]);
@@ -122,7 +122,7 @@ router.get('/mobile-money', requireModule('mobile_money'), requirePermission('mo
      entryCurrency:req.operationBranch?require('../services/branchCurrency.service').resolve(req.operationBranch,req.query.currency):null,
       entryCurrencies:req.operationBranch?require('../services/branchCurrency.service').options(req.operationBranch):[],
       summary,branches:branches.filter(b=>b.status==='active' && (req.user.role==='Tenant Owner' || String(b._id)===String(req.user.branchId))),voidQueue,funds,pricingContext,
-      canReview: hasPermission(req.user,'mobile_money.review'), idempotencyKey:randomUUID(),
+      canReview,idempotencyKey:randomUUID(),
       canRecord: hasPermission(req.user,'mobile_money.cash_in') || hasPermission(req.user,'mobile_money.cash_out')
     });
   } catch(e) { next(e); }
@@ -206,11 +206,12 @@ for (const [path,op,permission] of [['cash-in','cash_in','mobile_money.cash_in']
     }
   });
 }
+router.post('/mobile-money/:id/reconcile',mobileCorrections.resolveAt(id=>`/tenant/mobile-money/${id}`));
 router.post('/mobile-money/:id/request-void',requireModule('mobile_money'),requirePermission('mobile_money.view'),
   require('../../platform/services/actionThrottle.service').financial,async(req,res,next)=>{
   try{
     await mobile.requestVoid(req.tenantDb,req.user,req.params.id,req.body.note);
-    flash(req,'good','Correction requested. The original record is preserved until a different authorized reviewer decides.');
+    flash(req,'good','Correction saved for reconciliation.');
     res.redirect(303,'/tenant/mobile-money');
   }catch(e){next(e);}
 });
@@ -250,8 +251,8 @@ router.get('/mobile-money/shifts',requireModule('mobile_money'),requirePermissio
   res.redirect(303,cashDayUrl(req.query.currency,req.query.cursor));
 });
 router.post('/mobile-money/shifts/open',requireModule('mobile_money'),requirePermission('mobile_money.view'),financialThrottle,async(req,res,next)=>{
-  try{const shift=await cash.open(req.tenantDb,req.tenant,req.user,req.body,{ownerDirect:true});
-    flash(req,'good',shift.status==='open'?'Day open. Your cash drawer is ready for transactions.':'Opening count sent for review.');require('../services/branchView.service').followRecord(req,shift);res.redirect(303,cashDayUrl(shift.currency));
+  try{const shift=await cash.open(req.tenantDb,req.tenant,req.user,req.body,{ownerDirect:true,directMatched:true});
+    flash(req,'good','Day open. Your cash drawer is ready for transactions.');require('../services/branchView.service').followRecord(req,shift);res.redirect(303,cashDayUrl(shift.currency));
   }catch(e){cashDayError(req,res,next,e);}
 });
 router.post('/mobile-money/shifts/:id/verify-opening',requireModule('mobile_money'),requirePermission('mobile_money.view'),financialThrottle,async(req,res,next)=>{
@@ -260,12 +261,12 @@ router.post('/mobile-money/shifts/:id/verify-opening',requireModule('mobile_mone
   }catch(e){cashDayError(req,res,next,e);}
 });
 router.post('/mobile-money/shifts/:id/submit',requireModule('mobile_money'),requirePermission('mobile_money.view'),financialThrottle,async(req,res,next)=>{
-  try{const shift=await cash.submit(req.tenantDb,req.tenant,req.user,req.params.id,req.body,{ownerDirect:true});
-    flash(req,'good',shift.status==='approved'?'Day closed. Cash count reconciled.':'Closing count sent for review.');require('../services/branchView.service').followRecord(req,shift);res.redirect(303,cashDayUrl(shift.currency));
+  try{const shift=await cash.submit(req.tenantDb,req.tenant,req.user,req.params.id,req.body,{ownerDirect:true,directMatched:true});
+    flash(req,'good',shift.status==='approved'?'Day closed. Cash count reconciled.':'Closing count saved for owner reconciliation.');require('../services/branchView.service').followRecord(req,shift);res.redirect(303,cashDayUrl(shift.currency));
   }catch(e){cashDayError(req,res,next,e);}
 });
 router.post('/mobile-money/shifts/:id/decide',requireModule('mobile_money'),requirePermission('mobile_money.view'),financialThrottle,async(req,res,next)=>{
-  try{const shift=await cash.decide(req.tenantDb,req.tenant,req.user,req.params.id,req.body,{ownerDirect:true});
+  try{const shift=await cash.decide(req.tenantDb,req.tenant,req.user,req.params.id,req.body,{ownerDirect:true,directMatched:true});
     flash(req,'good',shift.status==='approved'?'Day closed. Cash count reconciled.':'Cash count returned.');require('../services/branchView.service').followRecord(req,shift);res.redirect(303,cashDayUrl(shift.currency));
   }catch(e){cashDayError(req,res,next,e);}
 });
@@ -277,8 +278,8 @@ router.get('/mobile-money/:id/acknowledgement',requireModule('mobile_money'),req
     const record=await mobile.getRecordDetails(req.tenantDb,req.params.id,recordScope(req));
     res.set('Cache-Control','private, no-store');res.set('X-Robots-Tag','noindex, nofollow');
     const timeZone=businessTime.forBranch((res.locals.viewBranches||[]).find(b=>String(b._id)===String(record.branchId))||req.operationBranch);
-    const printable=record.status==='recorded'&&record.fundingState==='book_recorded'&&record.correctionState!=='voided';
-    res.render('tenant/mobile-money/acknowledgement',{...require('../services/receipt.service').acknowledgement(mobile.visibleRecordForRole(record,req.user.role)),autoPrint:printable&&req.query.autoPrint==='1',identity:req.workspaceIdentity,flash:consumeFlash(req),
+    const receipt=require('../services/receipt.service').acknowledgement(record);
+    res.render('tenant/mobile-money/acknowledgement',{...receipt,record:mobile.visibleRecordForRole(record,req.user.role),autoPrint:receipt.posted&&req.query.autoPrint==='1',identity:req.workspaceIdentity,flash:consumeFlash(req),
       businessTimeZone:timeZone,formatLocalDate:value=>businessTime.format(value,timeZone)});
   }catch(e){next(e);}
 });
@@ -312,14 +313,16 @@ router.get('/mobile-money/:id',requireModule('mobile_money'),requirePermission('
     const walletObservation=canViewFunds&&record.walletObservationId?await require('../treasury/models').models(req.tenantDb).observation.findOne({
       _id:record.walletObservationId,tenantId:req.tenant._id,branchId:record.branchId,accountId:record.walletAccountId
     }).select('status observedAt actualMinor expectedMinorAtRequest varianceMinorAtRequest expectedMinorAtReview varianceMinorAtReview evidenceType evidenceReference reviewedAt').lean():null;
-    const canRequestCorrection=['Tenant Owner','Mobile Money Operator'].includes(req.user.role)&&
+    const ownerCorrection=req.user.role==='Tenant Owner'&&mobile.ownerCorrectionAvailable(record)?
+      {request:mobile.correctionState(record),idempotencyKey:randomUUID()}:null;
+    const canRequestCorrection=req.user.role==='Mobile Money Operator'&&
       String(record.operatorId)===String(req.user.id)&&['recorded','pending_verification'].includes(record.status)&&
       ['none','denied',null,undefined].includes(record.correctionState)&&(record.correctionAttempts||0)<5;
-    const canReviewCorrection=['Tenant Owner','Branch Manager','Reconciliation Officer'].includes(req.user.role)&&
+    const canReviewCorrection=['Branch Manager','Reconciliation Officer'].includes(req.user.role)&&
       String(record.operatorId)!==String(req.user.id)&&['recorded','pending_verification'].includes(record.status)&&record.correctionState==='requested';
     renderTenant(req,res,'mobile-money/detail','Mobile Money Record',
       'Historical evidence and internal correction decisions. No status claims external settlement.',
-      {record:visible,canRequestCorrection,canReviewCorrection,canViewFunds,walletObservation,afterBalances,formatMoneyMinor:mobile.formatMoneyMinor});
+      {record:visible,postedReceipt:require('../services/receiptPrint.service').postedMobile(record),ownerCorrection,canRequestCorrection,canReviewCorrection,canViewFunds,walletObservation,afterBalances,formatMoneyMinor:mobile.formatMoneyMinor});
   }catch(e){next(e);}
 });
 router.get('/audit',requirePermission('audit.view'),async(req,res,next)=>{

@@ -110,8 +110,7 @@ module.exports=function customerAccountsRoutes({renderTenant}){
   }
   const message=result.execution.status==='posted_manual'?
    (result.duplicate?'This deposit was already recorded.':'Deposit recorded. The customer and receiving account balances are up to date.'):
-   result.execution.status==='rejected'?'This deposit was returned. Use a fresh form for the corrected deposit.':
-   (result.duplicate?'This deposit was already submitted.':'Deposit sent to the owner to check and post.');
+   'This deposit was returned. Use a fresh form for the corrected deposit.';
   flash(req,'good',message);
   require('../services/branchView.service').followRecord(req,result.execution);
   const destination=treasuryDepositReturn(req.body.returnTo,result.execution.accounts.cashAccountId)||

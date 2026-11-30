@@ -6,7 +6,7 @@ const { ledgerAccountModel, ledgerJournalModel, ledgerPostingModel } = require('
 const { models: fundsModels } = require('../treasury/models');
 const { models: fundedModels } = require('../funded/models');
 
-const modules = ['mobile_money', 'money_transfer', 'banking', 'forex', 'expenses', 'loans', 'airtime'];
+const modules = Object.freeze(['mobile_money', 'money_transfer', 'banking', 'forex', 'expenses', 'loans', 'airtime']);
 
 function summarize(groups) {
   const byModule = new Map();
@@ -34,7 +34,7 @@ function summarize(groups) {
   return { byModule: rows(byModule), byCurrency: rows(byCurrency) };
 }
 
-async function earnings(conn, tenant, scope, dateRange) {
+async function earnings(conn, tenant, scope, dateRange, { sourceModules } = {}) {
   const Account = ledgerAccountModel(conn);
   const Posting = ledgerPostingModel(conn);
   const Journal = ledgerJournalModel(conn);
@@ -157,6 +157,7 @@ async function earnings(conn, tenant, scope, dateRange) {
       ],
       default: 'unattributed'
     } } } },
+    ...(sourceModules ? [{ $match: { moduleKey: { $in: sourceModules } } }] : []),
     { $group: {
       _id: { moduleKey: '$moduleKey', currency: '$_id.currency', category: '$_id.category', side: '$_id.side' },
       amountMinor: { $sum: '$amountMinor' }
@@ -167,4 +168,4 @@ async function earnings(conn, tenant, scope, dateRange) {
   return summarize(groups);
 }
 
-module.exports = { earnings };
+module.exports = { earnings, modules };

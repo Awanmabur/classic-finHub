@@ -237,7 +237,7 @@ async function list(conn,tenant,actor,{cursor=null,status=null}={}){
 }
 async function recent(conn,tenant,actor){
  requireModuleAccess(tenant,actor,'money_transfer.view');
- return transferOrderModel(conn).find(orderReadScope(actor)).select('beneficiary.name amountMinor currency reference createdAt status').sort({createdAt:-1,_id:-1}).limit(14).lean();
+ return transferOrderModel(conn).find(orderReadScope(actor)).select('beneficiary.name amountMinor currency reference createdAt status manualCollectionExecutionId manualPayoutExecutionId').sort({createdAt:-1,_id:-1}).limit(14).lean();
 }
 async function detail(conn,tenant,actor,orderId){
  requireModuleAccess(tenant,actor,'money_transfer.view');

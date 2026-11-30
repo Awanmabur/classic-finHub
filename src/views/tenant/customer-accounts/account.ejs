@@ -49,8 +49,8 @@
               </label>
             </div>
             <%- include('../partials/operation-pricing',{pricingOperation:'banking.deposit',pricingField:'fee',pricingCurrencyOverride:account.currency,currentBranchId:data.operatingBranchId,showDepositTotal:true}) %>
-            <% if(data.ownerPosts){ %><label class="field"><input type="checkbox" name="confirmActualMoney" value="yes" required> I received this money and checked the receipt or statement.</label><% } %>
-            <div class="rowBtns"><button class="btn btnPrimary" type="submit"><%= data.ownerPosts?'Record deposit':'Send to owner' %></button></div>
+            <label class="field"><input type="checkbox" name="confirmActualMoney" value="yes" required> I received this money and checked the receipt or statement.</label>
+            <div class="rowBtns"><button class="btn btnPrimary" type="submit">Record deposit</button></div>
           </form>
         <% }else{ %>
           <p>There’s no eligible account to receive this deposit. Open your cash day or check the business account’s balance and setup.</p>

@@ -12,6 +12,8 @@ const { entitledTenant } = require('./helpers/entitlement');
 
 const owner = { role: 'Tenant Owner', permissions: ['*'] };
 const analyst = { role: 'Reports Analyst', permissions: ['reports.view', 'reports.export'], allowedModules: ['reports'] };
+const manager = { role: 'Branch Manager', permissions: ['reports.view', 'treasury.view', 'money_transfer.view'],
+  allowedModules: ['reports', 'money_transfer'] };
 const slug = 'summary-unit';
 const dbName = tenantDbNameFromSlug(slug);
 const subscribed = entitledTenant({ slug, dbName, plan: 'enterprise', enabledModules: ['reports'] });
@@ -152,6 +154,7 @@ test('General reports opens with exact owner totals and loads legacy activity on
   const operations = require('../src/tenant/services/operationsReports.service');
   const finance = require('../src/tenant/services/financeOverview.service');
   const cashDrawer = require('../src/tenant/services/cashDrawer.service');
+  const reportEarnings = require('../src/tenant/services/ownerReportEarnings.service');
   const entry = { currency: 'KES', count: 1, amountMinor: '1234', incomeMinor: '0', expenseMinor: '5', netMinor: '-5' };
   const now = new Date('2026-11-25T19:00:00Z');
   const ownerReads = [];
@@ -160,6 +163,11 @@ test('General reports opens with exact owner totals and loads legacy activity on
     { currency: 'UGX', formatted: 'UGX 7,000' },
     { currency: 'KES', formatted: 'KES 42.50' }
   ];
+  const earningsReads = [];
+  t.mock.method(reportEarnings, 'earnings', async (_conn, _tenant, scope, dates, options) => {
+    earningsReads.push({ scope, dates, ...options });
+    return { byCurrency: [entry], byModule: [{ ...entry, moduleKey: 'money_transfer' }] };
+  });
   t.mock.method(summary, 'generate', async (req, branchRows, query) => {
     ownerReads.push(req.user.role);
     const context = scopeForRequest(req, branchRows);
@@ -170,7 +178,7 @@ test('General reports opens with exact owner totals and loads legacy activity on
     };
   });
   t.mock.method(finance, 'overview', async (_conn, _tenant, user, options) => {
-    assert.equal(options.includeEarnings, user.role !== 'Tenant Owner');
+    assert.equal(options.includeEarnings, false);
     assert.equal(options.scopeToAssignedModules, true);
     assert.equal(options.includeAccounts, true);
     return user.role === 'Tenant Owner' ? { available: true, bookAssets: assets, bookCash: [assets[1]] } : { available: false };
@@ -184,12 +192,13 @@ test('General reports opens with exact owner totals and loads legacy activity on
   });
   const app = express();
   app.use((req, res, next) => {
-    req.tenant = subscribed;
+    const actor = req.get('x-fixture-actor');
+    req.tenant = actor === 'manager' ? { ...subscribed, enabledModules: ['reports', 'money_transfer'] } : subscribed;
     req.tenantDb = { name: dbName };
     req.viewBranch = branches[1];
     req.viewBranchId = branches[1]._id;
     req.operationBranch = branches[0];
-    req.user = req.get('x-fixture-actor') === 'analyst' ? analyst : { ...owner, viewBranchId: branches[1]._id };
+    req.user = actor === 'analyst' ? analyst : actor === 'manager' ? { ...manager, branchId: branches[0]._id } : { ...owner, viewBranchId: branches[1]._id };
     res.locals.viewBranches = branches;
     next();
   });
@@ -233,4 +242,12 @@ test('General reports opens with exact owner totals and loads legacy activity on
   assert.equal(staff.businessSummary, undefined);
   assert.equal(staff.fundsStats, undefined);
   assert.equal(ownerReads.length, beforeStaff);
+  assert.deepEqual(earningsReads, []);
+  const managerView = await (await get('?from=2026-11-19&to=2026-11-22', 'manager')).json();
+  assert.deepEqual(managerView.postedProfit.byCurrency, [entry]);
+  assert.equal(managerView.postedProfit.byModule[0].moduleLabel, 'Money Transfer');
+  assert.deepEqual(earningsReads, [{
+    scope: { branchId: branches[0]._id }, dates: managerView.report.filters.dateRange,
+    sourceModules: ['money_transfer']
+  }].map(item => ({ ...item, dates: { $gte: new Date(item.dates.$gte), $lt: new Date(item.dates.$lt) } })));
 });

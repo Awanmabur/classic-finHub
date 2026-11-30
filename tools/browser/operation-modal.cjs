@@ -118,7 +118,9 @@ async function main(){
  await page.goto(base+'/tenant/dashboard?currency=USD');
  await page.setViewportSize({width:320,height:1000});
  const recent=page.locator('#recentList .tx').first();
- assert.match(await recent.getAttribute('href'),/\/acknowledgement$/);
+ const recentHref=await recent.getAttribute('href');
+ assert.match(recentHref,/^\/tenant\/mobile-money\/[a-f0-9]{24}$/,
+  'Pending recent activity opens the transaction details');
  assert(await recent.evaluate(row=>[...row.querySelectorAll('.txMeta b,.txMeta span,.txAmt')].every(el=>
   getComputedStyle(el).whiteSpace==='normal'&&el.scrollWidth<=el.clientWidth+1
  )), 'Recent activity must show complete text within a phone-width row');
@@ -129,11 +131,22 @@ async function main(){
  await page.keyboard.press('Escape');assert.equal(await menu.getAttribute('aria-expanded'),'false');
  assert.equal(await page.evaluate(()=>document.activeElement.id),'menuBtn');
  result.menuKeyboard=true;
- for(const control of ['#search','#headerViewingBranch','#currencySelect','.headerDriveForm button','#phase2NotifyBtn','#lastReceiptBtn','#newTransactionBtn']){
+ assert.equal(await page.locator('#lastReceiptBtn').count(),0,'A pending transaction does not create a Last receipt button');
+ for(const control of ['#search','#headerViewingBranch','#currencySelect','.headerDriveForm button','#phase2NotifyBtn','#newTransactionBtn']){
   await page.keyboard.press('Tab');
   assert.equal(await page.locator(control).evaluate(element=>element===document.activeElement),true,control+' is next in phone header tab order');
  }
  result.phoneHeaderKeyboard=true;
+ await page.goto(base+recentHref);
+ const correction=page.locator('#reconcile');
+ await correction.getByLabel('Evidence reference').fill('TEST-STATEMENT-1');
+ await correction.getByLabel('Reason for the correction').fill('Duplicate recorded while checking the test statement');
+ await correction.getByLabel('I checked the actual payment or cash evidence.').check();
+ await correction.getByRole('button',{name:'Reverse record'}).click();
+ await page.getByText('Internal transaction reversed and audited.').waitFor({timeout:10000});
+ assert.equal(page.url(),base+recentHref);
+ assert.equal(await correction.count(),0,'The owner completed the correction on the record page');
+ result.ownerReconcilesOnRecordPage=true;
  const denied=await context.request.get(base+'/tenant/operation-form/not-an-operation');assert.equal(denied.status(),404);
  await Tenant.updateOne({_id:tenant._id},{$pull:{enabledModules:'money_transfer'}});const revoked=await context.request.get(base+'/tenant/operation-form/transfer?currency=UGX');assert.equal(revoked.status(),403);
  result.samePageReuse=true;result.warmReuse=true;result.typedFieldsPreserved=true;result.submitWaitsForCurrentContext=true;result.moduleRevocationEnforced=true;result.toolbarCurrencySeed=true;result.expiredEditsRetained=true;result.explicitClearRefreshes=true;result.expiredPristineFormRefreshes=true;

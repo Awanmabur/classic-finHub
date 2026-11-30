@@ -30,23 +30,26 @@ async function list(req){
  }))};
 }
 
-function router(){
- const result=Router();
- result.post('/mobile-corrections/:id',requireModule('mobile_money'),requirePermission('mobile_money.review'),financial,async(req,res,next)=>{
+function resolveAt(destination){
+ return [requireModule('mobile_money'),requirePermission('mobile_money.review'),financial,async(req,res,next)=>{
   try{
    const {record,duplicate}=await mobile.resolveOwnerCorrection(
     req.tenantDb,req.tenant,req.user,req.params.id,req.body,req.viewBranch?._id
    );
    flash(req,'good',duplicate?'This correction decision was already recorded.':
     record.correctionState==='voided'?'Internal transaction reversed and audited.':'Correction declined. The existing transaction remains recorded.');
-   res.redirect(303,correctionsUrl(record._id));
+   res.redirect(303,destination(record._id));
   }catch(error){
-   if(req.user.role!=='Tenant Owner'||![400,409].includes(error.status))return next(error);
+   if(req.user.role!=='Tenant Owner'||![400,409].includes(error.status)||!(/^[a-f0-9]{24}$/i.test(req.params.id)))return next(error);
    flash(req,'bad',error.message);
-   res.redirect(303,correctionsUrl(req.params.id));
+   res.redirect(303,destination(req.params.id));
   }
- });
+ }];
+}
+function router(){
+ const result=Router();
+ result.post('/mobile-corrections/:id',resolveAt(correctionsUrl));
  return result;
 }
 
-module.exports={list,router};
+module.exports={list,router,resolveAt};

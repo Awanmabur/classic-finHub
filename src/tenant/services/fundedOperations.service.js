@@ -235,6 +235,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
  const directFinal=directForex||directPayout||directCashier;
  const ownerResolution=options.mode==='tenant_owner_reconciliation';
  const session=options.session||null;
+ const customerDeposit=directCashier&&options.customerDeposit===true&&session?.inTransaction();
  if(!tenant?.slug||conn.name!==tenantDbNameFromSlug(tenant.slug))throw fail('Manual financial workspace is invalid',403);
  if(!['approve','reject'].includes(input.decision))throw fail('Choose approve or reject');const note=text(input.note,'review evidence',12,400);
  if(!session)await prepareIndexes(conn);
@@ -269,7 +270,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
  }
  async function save(session){
   const authorization=await auth.fenceAction(conn,session,actor,current.tenant,initial.sourceType,reviewPermission);
-  if(ownerResolution&&(!hasModuleForUser(authorization.tenant,authorization.actor,'accounts')||
+  if((ownerResolution||customerDeposit)&&(!hasModuleForUser(authorization.tenant,authorization.actor,'accounts')||
     !hasPermission(authorization.actor,'accounts.view')))throw fail('Customer Accounts access is required for internal banking',403);
   if(!await models.tenantUserModel(conn).exists({_id:actor.id,status:'active',...(require('../../config/mfaPolicy').enabled()?{mfaEnabledAt:{$ne:null}}:{})}).session(session))throw fail('Authenticator enrollment is required for manual financial review',403);
   const execution=await Execution.findOneAndUpdate({_id:initial._id,status:'pending_review',
@@ -284,7 +285,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
   const sourceModel=definition(execution.sourceType).model(conn),source=await sourceModel.findById(execution.sourceId).session(session).lean();
   if(!source||!sourceMatches(execution,source))throw fail('Original instruction is missing or its economics changed',409);
   const directDeposit=execution.sourceType==='banking'&&source.directDeposit;
-  if(directDeposit&&directFinal)throw fail('Use the owner resolution on the customer account or Business funds to post this deposit',403);
+  if(directDeposit&&directFinal&&!customerDeposit)throw fail('Use the customer account to post this deposit',403);
   const decision={reviewedBy:actor.id,reviewedAt:new Date(),reviewNote:note};
   if(input.decision==='reject'){
    if(directDeposit||(ownerResolution&&definition('banking').statuses.includes(source.status))){
@@ -606,18 +607,18 @@ async function finalizePayout(conn,tenant,actor,executionId,confirmation={}){
   confirmCashPaid:confirmation.confirmCashPaid,confirmRecipientVerified:confirmation.confirmRecipientVerified
  },{mode:'pin_verified_cash_payout'});
 }
-async function finalizeCashier(conn,tenant,actor,executionId,confirmation={}){
- const execution=await fundedModels(conn).execution.findById(id(executionId)).lean();
+async function finalizeCashier(conn,tenant,actor,executionId,confirmation={}, {session=null,customerDeposit=false}={}){
+ const execution=await fundedModels(conn).execution.findById(id(executionId)).session(session).lean();
  if(!execution||!(['banking','money_transfer'].includes(execution.sourceType))||
   !['banking','transfer_collect'].includes(execution.action))throw fail('Cashier posting not found',404);
- const current=await context(conn,tenant,actor,execution.sourceType,permission(execution.sourceType));
+ const current=await context(conn,tenant,actor,execution.sourceType,permission(execution.sourceType),session);
  if(String(execution.createdBy)!==String(current.actor.id))throw fail('Posting is outside your originating-cashier scope',403);
  if(execution.status==='posted_manual')return {execution,duplicate:true};
  if(execution.status!=='pending_review')throw fail('This posting is not available for finalization',409);
  return review(conn,tenant,actor,executionId,{
   decision:'approve',note:'Original cashier confirmed the documented cash or internal account movement was completed',
   confirmFinalMovement:confirmation.confirmFinalMovement
- },{mode:'cashier_confirmed_collection_or_banking'});
+ },{mode:'cashier_confirmed_collection_or_banking',session,customerDeposit});
 }
 async function finalizeForex(conn,tenant,actor,executionId,confirmation={}){
  const execution=await fundedModels(conn).execution.findById(id(executionId)).lean();

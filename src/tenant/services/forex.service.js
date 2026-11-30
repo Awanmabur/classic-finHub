@@ -50,6 +50,7 @@ function moduleAccess(tenant,actor,permission){
 }
 function operator(actor){return ['Tenant Owner','Branch Manager','Forex Operator','Banking Operator','Money Transfer Operator'].includes(actor?.role);}
 function reviewer(actor){return ['Tenant Owner','Branch Manager','Reconciliation Officer'].includes(actor?.role);}
+function canSetRate(actor){return ['Tenant Owner','Branch Manager'].includes(actor?.role)&&hasPermission(actor,'forex.rate_manage')&&hasPermission(actor,'forex.rate_review');}
 function branchScope(actor){
  if(['Tenant Owner','Auditor'].includes(actor?.role))return require('./branchView.service').readScope(actor);
  if(!OID.test(String(actor?.branchId||'')))throw fail('An assigned branch is required',403);
@@ -96,12 +97,14 @@ function quoteInput(input){
  const commission=require('../pricing/apply').mode(input)?'0':input?.commission;
  return {rateId,customerLabel,amount,note,validMinutes,idempotencyKey,operation,originModule,originRecordId,capture:require('./operationCapture.service').parse('forex',{...input,commission})};
 }
-async function proposeRate(conn,tenant,actor,input){
+async function proposeRate(conn,tenant,actor,input,{activate=false}={}){
  moduleAccess(tenant,actor,'forex.rate_manage');if(!operator(actor))throw fail('Only assigned Forex staff may propose rates',403);
+ if(activate&&!canSetRate(actor))throw fail('An authorized owner or branch manager must set the rate',403);
  const v=rateInput(input),branchId=String((await require('./transactionBranch.service').resolveTransactionBranch(conn,actor,input))._id);await ensureTenantIndexes(conn);
  const session=await conn.startSession();let rate;
  try{await session.withTransaction(async()=>{
   const authorization=await financialAuth.fenceAction(conn,session,actor,tenant,'forex','forex.rate_manage',{branchId});
+  if(activate&&!canSetRate(authorization.actor))throw fail('Rate setting permission changed',403);
   const branch=await branchModel(conn).findOneAndUpdate({_id:branchId,status:'active'},{$inc:{revision:1}},{session,new:true});
   if(!branch)throw fail('The assigned branch must be active',409);
   enabledPair(branch,v.fromCurrency,v.toCurrency);
@@ -109,24 +112,14 @@ async function proposeRate(conn,tenant,actor,input){
    rateDecimal:v.rateDecimal,expiresAt:new Date(Date.now()+v.validHours*3600000),note:v.note,proposedBy:actor.id}],{session});
   await auditEventModel(conn).create([{action:'forex.rate.proposed',actorId:actor.id,targetId:rate._id,
    metadata:{branchId,pair:`${v.fromCurrency}/${v.toCurrency}`,side:v.side,rate:v.rateDecimal}}],{session});
- });return rate;}finally{await session.endSession();}
+  if(activate)rate=await finishRate(conn,session,rate,authorization.actor.id,'approve',v.note,branch);
+ });return rate;}catch(error){if(error.code===11000)throw fail('The active rate changed. Reload and try again.',409);throw error;}
+ finally{await session.endSession();}
 }
-async function decideRate(conn,tenant,actor,rateId,input){
- moduleAccess(tenant,actor,'forex.rate_review');if(!reviewer(actor))throw fail('Independent rate reviewer required',403);
- const decision=input?.decision;if(!['approve','reject'].includes(decision))throw fail('Invalid rate decision');
- const note=text(input?.note,'review explanation',12,400);await ensureTenantIndexes(conn);
- const session=await conn.startSession();let updated;
- try{await session.withTransaction(async()=>{
-  const authorization=await financialAuth.fenceAction(conn,session,actor,tenant,'forex','forex.rate_review');
+async function finishRate(conn,session,current,actorId,decision,note,branch=null){
   const Rate=forexRateModel(conn);
-  // An authorized Tenant Owner may activate their own operational rate;
-  // staff-proposed rates still need an independent authorized reviewer.
-  const current=await Rate.findOne({_id:id(rateId),status:'pending_review',
-   ...(require('./reviewPolicy').canSelfReviewRoutine(actor,actor.branchId)?{}:{proposedBy:{$ne:id(actor.id)}}),
-   expiresAt:{$gt:new Date()},...branchScope(actor)}).session(session);
-  if(!current)throw fail('Rate expired, already reviewed, outside your branch, or proposed by you',409);
   if(decision==='approve'){
-   const branch=await branchModel(conn).findOneAndUpdate({_id:current.branchId,status:'active'},{$inc:{revision:1}},{session,new:true});
+   branch=branch||await branchModel(conn).findOneAndUpdate({_id:current.branchId,status:'active'},{$inc:{revision:1}},{session,new:true});
    if(!branch)throw fail('The assigned branch must be active',409);
    enabledPair(branch,current.fromCurrency,current.toCurrency);
    const side=current.side||'quote';
@@ -144,12 +137,27 @@ async function decideRate(conn,tenant,actor,rateId,input){
    await Rate.updateMany({branchId:current.branchId,fromCurrency:current.fromCurrency,toCurrency:current.toCurrency,...sameSide,status:'active'},
     {$set:{status:'superseded'},$inc:{revision:1}},{session});
   }
-  updated=await Rate.findOneAndUpdate({_id:current._id,status:'pending_review',revision:current.revision,expiresAt:{$gt:new Date()}},
-   {$set:{status:decision==='approve'?'active':'rejected',reviewedBy:actor.id,reviewedAt:new Date(),reviewNote:note},$inc:{revision:1}},
+  const updated=await Rate.findOneAndUpdate({_id:current._id,status:'pending_review',revision:current.revision,expiresAt:{$gt:new Date()}},
+   {$set:{status:decision==='approve'?'active':'rejected',reviewedBy:actorId,reviewedAt:new Date(),reviewNote:note},$inc:{revision:1}},
    {session,new:true});
   if(!updated)throw fail('Rate changed during review',409);
-  await auditEventModel(conn).create([{action:`forex.rate.${decision==='approve'?'approved':'rejected'}`,actorId:actor.id,
+  await auditEventModel(conn).create([{action:`forex.rate.${decision==='approve'?'approved':'rejected'}`,actorId,
    targetId:updated._id,metadata:{branchId:String(updated.branchId),pair:`${updated.fromCurrency}/${updated.toCurrency}`,side:updated.side||'quote'}}],{session});
+  return updated;
+}
+async function decideRate(conn,tenant,actor,rateId,input){
+ moduleAccess(tenant,actor,'forex.rate_review');if(!reviewer(actor))throw fail('Rate setting permission required',403);
+ const decision=input?.decision;if(!['approve','reject'].includes(decision))throw fail('Invalid rate decision');
+ const note=text(input?.note,'decision reason',12,400);await ensureTenantIndexes(conn);
+ const session=await conn.startSession();let updated;
+ try{await session.withTransaction(async()=>{
+  const authorization=await financialAuth.fenceAction(conn,session,actor,tenant,'forex','forex.rate_review');
+  const trusted=require('./branchView.service').withReadView(authorization.actor,actor);
+  const current=await forexRateModel(conn).findOne({_id:id(rateId),status:'pending_review',
+   ...(require('./reviewPolicy').canSelfReviewRoutine(trusted,trusted.branchId)?{}:{proposedBy:{$ne:id(trusted.id)}}),
+   expiresAt:{$gt:new Date()},...branchScope(trusted)}).session(session);
+  if(!current)throw fail('Rate expired, already processed, or outside your permitted branch',409);
+  updated=await finishRate(conn,session,current,trusted.id,decision,note);
  });return updated;}
  catch(e){if(e.code===11000)throw fail('Another active rate was approved concurrently. Refresh.',409);throw e;}
  finally{await session.endSession();}
@@ -366,5 +374,5 @@ async function reportRows({conn,filters,scope,dateRange}){
 }
 const unavailable=require('../../utils/unavailableOperation');
 const buy=()=>unavailable('forex currency purchase');const sell=()=>unavailable('forex currency sale');
-module.exports={fail,id,text,currency,rateScaled,minor,converted,amountLabel,enabledRate,moduleAccess,operator,reviewer,branchScope,quoteScope,branchFor,
+module.exports={fail,id,text,currency,rateScaled,minor,converted,amountLabel,enabledRate,moduleAccess,operator,reviewer,canSetRate,branchScope,quoteScope,branchFor,
  rateInput,quoteInput,quoteEconomics,proposeRate,decideRate,retireRate,createQuote,decideQuote,cancelQuote,listRates,entryRateChoices,expiredRatePairs,rateReviewQueue,listQuotes,recent,detail,quoteReviewQueue,expireDue,reportRows,buy,sell};

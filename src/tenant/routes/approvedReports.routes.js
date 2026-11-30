@@ -8,6 +8,7 @@ const businessTime=require('../../utils/businessTime');
 const branchView=require('../services/branchView.service');
 const reports=require('../services/approvedReports.service');
 const summary=require('../services/ownerReportSummary.service');
+const reportEarnings=require('../services/ownerReportEarnings.service');
 const operations=require('../services/operationsReports.service');
 const financeOverview=require('../services/financeOverview.service');
 const cashDrawer=require('../services/cashDrawer.service');
@@ -19,9 +20,9 @@ function generalContext(req,branches){
  if(branchView.canViewBranches(req.user))return summary.scopeForRequest(req,branches);
  return {branchName:req.operationBranch?.name,timeZone:businessTime.forBranch(req.operationBranch),allBranches:false};
 }
-async function financialDetails(req,filters,includeEarnings=true){
+async function financialDetails(req,filters){
  const options={...filters,operationBranch:req.operationBranch,viewBranch:req.viewBranch,
-  viewBranchId:req.viewBranchId,scopeToAssignedModules:true,includeAccounts:true,includeEarnings};
+  viewBranchId:req.viewBranchId,scopeToAssignedModules:true,includeAccounts:true,includeEarnings:false};
  const [finance,cash]=await Promise.allSettled([
   financeOverview.overview(req.tenantDb,req.tenant,req.user,options),
   cashDrawer.expectedCash(req.tenantDb,req.tenant,req.user,req.operationBranch)
@@ -35,6 +36,21 @@ async function financialDetails(req,filters,includeEarnings=true){
  const financeNotice=failed?'Some balances could not be loaded. Refresh to try again.':
   (req.user.role==='Tenant Owner'&&finance.value?.available===false?finance.value.reason:null);
  return {finance:finance.value,expectedCash:cash.value||[],financeNotice};
+}
+async function staffProfit(req,filters){
+ if(!financeOverview.canViewFinancialOverview(req.user))return null;
+ const scope=operations.scopeFor(req.user);
+ const sourceModules=reportEarnings.modules.filter(key=>
+  hasModuleForUser(req.tenant,req.user,key)&&hasPermission(req.user,key+'.view'));
+ if(!sourceModules.length)return null;
+ try{
+  const posted=await reportEarnings.earnings(req.tenantDb,req.tenant,scope,filters.dateRange,{sourceModules});
+  return {...posted,formatMoney,currencyLabel,
+   byModule:posted.byModule.map(row=>({...row,moduleLabel:summary.moduleLabels[row.moduleKey]}))};
+ }catch(error){
+  console.warn(JSON.stringify({event:'reports.posted_profit_unavailable',code:String(error.code||error.name||'UNKNOWN').slice(0,80)}));
+  return {unavailable:true};
+ }
 }
 function currentFunds(finance){
  const lookup=rows=>new Map((rows||[]).map(row=>[row.currency,formatLabel(row.formatted)]));
@@ -81,7 +97,7 @@ module.exports=function approvedReportsRoutes({renderTenant}){
     const query=legacyDates?{...req.query,period:'custom'}:req.query;
     const [business,details]=await Promise.all([
      businessSummary(req,branches,query),
-     financialDetails(req,{timeZone:context.timeZone},false)
+     financialDetails(req,{timeZone:context.timeZone})
     ]);
     const showActivity=req.query.activity==='1'||Object.hasOwn(req.query,'source')||legacyDates;
     const activity=await ownerActivity(req,business,showActivity);
@@ -92,9 +108,11 @@ module.exports=function approvedReportsRoutes({renderTenant}){
     });
    }
    const report=await operations.generate(req.tenantDb,req.tenant,req.user,req.query,context.timeZone);
-   const details=await financialDetails(req,report.filters);
+   const [details,postedProfit]=await Promise.all([
+    financialDetails(req,report.filters),staffProfit(req,report.filters)
+   ]);
    renderTenant(req,res,'reports/index','General reports','', {
-    ...details,report,context,currencyLabel,canExport,branchNames,showActivity:true,activityLoaded:true
+    ...details,report,postedProfit,context,currencyLabel,canExport,branchNames,showActivity:true,activityLoaded:true
    });
   } catch(error){next(error);}
  });

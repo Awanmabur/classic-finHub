@@ -34,10 +34,13 @@ function branchScope(user,options={}){
  if(!['Tenant Owner','Auditor'].includes(user.role)&&String(branch)!==String(user.branchId))return null;
  return {branchId:new Types.ObjectId(String(branch))};
 }
-async function overview(conn,tenant,user,options={}){
+function canViewFinancialOverview(user){
  // Confidential capital and earnings cannot leak through dashboards to staff
  // lacking Treasury/financial permissions.
- if(!hasPermission(user,'treasury.view')||!['Tenant Owner','Branch Manager','Reconciliation Officer','Auditor'].includes(user.role))
+ return hasPermission(user,'treasury.view')&&['Tenant Owner','Branch Manager','Reconciliation Officer','Auditor'].includes(user.role);
+}
+async function overview(conn,tenant,user,options={}){
+ if(!canViewFinancialOverview(user))
   return {available:false,reason:'Financial totals are available to authorized financial supervisors'};
  const scope=branchScope(user,options);
  if(scope===null)return {available:false,reason:'Choose an operating branch'};
@@ -277,4 +280,4 @@ async function moduleOverview(conn,tenant,user,branch,period={}){
   return {available:false,reason:'Financial overview temporarily unavailable; core transactions remain available'};
  }
 }
-module.exports={ASSET_KINDS,MODULES,groupMoney,rowsOf,branchScope,postedEarnings,postedEarningsByModule,postedForexActivity,postedOriginFxActivity,postedBankingInternalFxActivity,postedTransferPayoutFxActivity,overview,moduleOverview};
+module.exports={ASSET_KINDS,MODULES,groupMoney,rowsOf,branchScope,canViewFinancialOverview,postedEarnings,postedEarningsByModule,postedForexActivity,postedOriginFxActivity,postedBankingInternalFxActivity,postedTransferPayoutFxActivity,overview,moduleOverview};

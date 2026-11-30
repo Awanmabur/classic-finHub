@@ -2,6 +2,8 @@
   <% if(data.businessSummary){ %>
     <%- include('_business-recap',{summary:data.businessSummary}) %>
     <%- include('_financial-details',{data}) %>
+  <% }else if(data.postedProfit){ %>
+    <%- include('_staff-profit',{report:data.postedProfit,filters:data.report.filters}) %>
   <% } %>
   <%- include('_general-activity',{data}) %>
   <% if(!data.businessSummary){ %><%- include('_financial-details',{data}) %><% } %>

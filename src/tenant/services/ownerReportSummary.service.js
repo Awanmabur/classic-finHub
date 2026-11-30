@@ -133,4 +133,4 @@ function csv(report) {
   return '\uFEFF' + rows.map(values => values.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
-module.exports = { generate, scopeForRequest, reportingPeriod, summarize, csv };
+module.exports = { generate, scopeForRequest, reportingPeriod, summarize, csv, moduleLabels };

@@ -100,7 +100,7 @@ test('cash shift views have real server-backed actions and escape notes',async()
  const ack=await ejs.renderFile(path.join(base,'acknowledgement.ejs'),{record:{_id:shiftId,createdAt:new Date(),operation:'cash_in',network:'MTN',networkReference:'REF-123',
   customer:'<script>alert(1)</script>',status:'pending_verification',reviewState:'accepted',correctionState:'none'},
   amount:'UGX 10000',fee:'UGX 0',reference:'CFH-ACK-TEST'});
- assert.match(ack,/NOT PROOF OF PAYMENT OR SETTLEMENT/);assert.doesNotMatch(ack,/<script>alert/);assert.match(ack,/&lt;script&gt;/);
+ assert.match(ack,/funds posting is unavailable/i);assert.doesNotMatch(ack,/<script>alert/);assert.match(ack,/&lt;script&gt;/);
 });
 test('independent opening approval and variance review enforce role and branch boundaries',async()=>{
  const {entitledTenant}=require('./helpers/entitlement');
@@ -146,7 +146,7 @@ test('opening review and report control forms render only for explicitly permitt
  const variance=await ejs.renderFile(f,{formatMoneyMinor:mobile.formatMoneyMinor,data:{shift:{...item,status:'submitted',submittedAt:new Date(),declaredClosingMinor:'9000',expectedClosingMinor:'10000',varianceMinor:'-1000'},
    canReviewOpening:false,canSubmit:false,canReview:true,canApprove:false},csrfToken:'proof'});
  assert.doesNotMatch(variance,/name="decision" value="approve"/);
- assert.match(variance,/A discrepancy needs a different authorized supervisor/);
+ assert.match(variance,/A tenant owner can reconcile this difference/);
 });
 
 test('cash close computes exact minor-unit variances for matched, short and excess counts',async()=>{

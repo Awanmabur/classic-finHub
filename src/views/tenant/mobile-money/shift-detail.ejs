@@ -2,7 +2,7 @@
  const regionalTime=typeof formatLocalDate==='function'?formatLocalDate:(v=>new Date(v).toISOString()); %>
 <% const cashLabel=(value,currency)=>typeof formatMoneyMinor==='function'?formatMoneyMinor(value,currency):money(currency,amountFromMinor(value,currency)); %>
 <% const expectedNow=BigInt(String(data.shift.openingMinor))+BigInt(String(data.shift.provisionalMovementMinor));
- const shiftStatus=({pending_open:'Waiting for opening count verification',open:'Open · recording',submitted:'Closing count under review',approved:'Closed · reconciled',disputed:'Cash discrepancy under review',opening_rejected:'Opening count rejected'})[data.shift.status]||data.shift.status;
+ const shiftStatus=({pending_open:'Opening count needs confirmation',open:'Open · recording',submitted:'Closing count needs reconciliation',approved:'Closed · reconciled',disputed:'Cash count needs correction',opening_rejected:'Opening count rejected'})[data.shift.status]||data.shift.status;
  const directCount=data.ownerDirect; %>
 <section class="view show">
   <section class="card">
@@ -31,7 +31,7 @@
       <% if(data.canReview){ %>
         <%- include('../workflow/_review-count', {shift:data.shift, isOpening:false, canApprove:data.canApprove !== false, returnToDay:false, directCount}) %>
       <% } %>
-      <% if(data.shift.reviewNote){ %><p class="tiny">Last supervisor decision: <%= data.shift.reviewNote %></p><% } %>
+      <% if(data.shift.reviewNote){ %><p class="tiny">Closing count note: <%= data.shift.reviewNote %></p><% } %>
     </div>
   </section>
   <section class="card" style="margin-top:14px"><div class="cardHead"><b>Closing count history</b><span>Preserved across disputed and resubmitted counts</span></div>

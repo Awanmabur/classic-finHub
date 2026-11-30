@@ -16,11 +16,11 @@
    <% }) %>
   </select>
  </label>
- <p class="tiny" id="expenseSourceHint" role="status" aria-live="polite">Select the actual account that funded this expense. The amount is deducted from that account's ledger automatically after approval.</p>
+ <p class="tiny" id="expenseSourceHint" role="status" aria-live="polite">Choose the account that paid this expense. Saving posts the deduction to its book.</p>
  <% if(!(data.fundChoices||[]).length){ %>
   <p class="tiny" role="status">There is no verified spendable account available for this branch. <a href="/tenant/treasury">Set up or reconcile the funding account</a> before recording an expense.</p>
  <% } %>
  <label class="field">Description<div class="control"><input name="description" placeholder="Optional description" maxlength="400"></div></label>
  <p class="tiny" id="expenseBranchHint"><%= expenseBranch?`Operating branch: ${expenseBranch.name}. Choose the actual expense currency; its funds and cash shift stay separate.`:'Assign an active operating branch before adding an expense.' %></p>
- <p class="tiny">The expense is submitted for independent review. Approval immediately records one balanced deduction from the chosen cash, float, or bank book; no additional transfer or manual balance adjustment is required. Cash expenses also require a verified open shift. This entry does not initiate an external payment.</p>
+ <p class="tiny">Cash expenses need an open Cash Day for the drawer. Wallet and bank expenses use their corresponding accounts. Record the expense after paying it.</p>
 </div>

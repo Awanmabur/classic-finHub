@@ -60,6 +60,18 @@ async function main(){
    {decision:'approve',note:'Independent selling price approved for this currency pair'});
   assert.equal(sellRate.status,'active');
   assert.equal((await forexRateModel(a.conn).findById(first._id)).status,'active','Sell approval must not supersede Buy');
+  const directOptions={activate:true};
+  await assert.rejects(forex.proposeRate(a.conn,a.tenant,maker,rateInput,directOptions),e=>e.status===403);
+  const manager={...reviewer,role:'Branch Manager',permissions:permissionsFor('Branch Manager')};
+  await User.updateOne({_id:manager.id},{$set:{role:manager.role}});
+  const beforeDirect=await forexRateModel(a.conn).countDocuments();
+  await assert.rejects(forex.proposeRate(a.conn,a.tenant,manager,{...rateInput,side:'sell',rateDecimal:'0.000200'},directOptions),e=>e.status===409);
+  assert.equal(await forexRateModel(a.conn).countDocuments(),beforeDirect,'Invalid active rate leaves no pending proposal');
+  const directSell=await forex.proposeRate(a.conn,a.tenant,manager,{...rateInput,side:'sell',rateDecimal:'0.000310'},directOptions);
+  assert.equal(directSell.status,'active');
+  assert.equal(String(directSell.reviewedBy),manager.id);
+  assert.equal((await forexRateModel(a.conn).findById(sellRate._id)).status,'superseded');
+  await User.updateOne({_id:manager.id},{$set:{role:reviewer.role}});
   const inverted=await forex.proposeRate(a.conn,a.tenant,maker,{...rateInput,side:'sell',rateDecimal:'0.000200'});
   await assert.rejects(forex.decideRate(a.conn,a.tenant,reviewer,String(inverted._id),
    {decision:'approve',note:'Inverted Forex spread must not be approved'}),e=>e.status===409);
@@ -116,8 +128,10 @@ async function main(){
    {decision:'approve',note:'Later rate supersedes earlier rate for new quotations'});
   assert.equal((await forex.detail(a.conn,a.tenant,maker,String(created.quote._id))).rateDecimal,'0.000275');
   assert.equal((await forexRateModel(a.conn).findById(first._id)).status,'superseded');
-  const second=await forex.createQuote(a.conn,a.tenant,maker,{...quoteInput(),operation:'sell',rateId:String(sellRate._id)});
-  assert.equal(second.quote.rateDecimal,'0.000300');
+  await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,{...quoteInput(),operation:'sell',rateId:String(sellRate._id)}),
+   error=>error.status===409&&error.code==='FX_RATE_CHANGED');
+  const second=await forex.createQuote(a.conn,a.tenant,maker,{...quoteInput(),operation:'sell',rateId:String(directSell._id)});
+  assert.equal(second.quote.rateDecimal,'0.000310');
   const cancelled=await forex.cancelQuote(a.conn,a.tenant,maker,String(second.quote._id),
    {note:'Customer declined the internal quote before execution'});
   assert.equal(cancelled.status,'cancelled');

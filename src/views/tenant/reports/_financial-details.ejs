@@ -3,11 +3,8 @@
  const expectedCash=data.expectedCash||[];
  const assets=finance.bookAssets||[];
  const assetModules=finance.byModule||[];
- const earnings=data.businessSummary?[]:finance.postedNet||[];
- const earningsModules=finance.moduleEarnings||[];
  const fundsStats=data.fundsStats||[];
  const accounts=finance.accounts||[];
- const filters=data.report.filters;
  const modules={
   shared:'Shared treasury',mobile_money:'Mobile Money',money_transfer:'Money Transfer',forex:'Forex',
   banking:'Banking',expenses:'Expenses',loans:'Loans',airtime:'Airtime'
@@ -16,7 +13,7 @@
  const moduleLabel=key=>modules[key]||key.replaceAll('_',' ');
  const displayCurrency=code=>data.currencyLabel?.(code)||code;
  const displayMoney=value=>value?.replace(/^KES /,'KSH ')||'—';
- const showFinancialDetails=fundsStats.length||assets.length||earnings.length||expectedCash.length||accounts.length||data.financeNotice;
+ const showFinancialDetails=fundsStats.length||assets.length||expectedCash.length||accounts.length||data.financeNotice;
 %>
 <% if(showFinancialDetails){ %>
   <details class="card generalReportDetails"<% if(!data.businessSummary){ %> open<% } %>>
@@ -38,7 +35,7 @@
           </table>
         </div>
       <% } %>
-      <% if(assets.length||earnings.length||expectedCash.length){ %>
+      <% if(assets.length||expectedCash.length){ %>
         <div class="generalFinanceGrid">
           <% if(assets.length){ %>
             <section class="summary generalFinanceGroup" aria-label="Operating assets">
@@ -46,16 +43,6 @@
               <p class="tiny">Current book balances</p>
               <% if(!fundsStats.length){ %><% assets.forEach(row=>{ %><div class="sumRow"><span>Total <%= displayCurrency(row.currency) %></span><b><%= displayMoney(row.formatted) %></b></div><% }); %><% } %>
               <% assetModules.forEach(module=>module.totals.forEach(row=>{ %>
-                <div class="sumRow"><span><%= moduleLabel(module.moduleKey) %> · <%= displayCurrency(row.currency) %></span><b><%= displayMoney(row.formatted) %></b></div>
-              <% })); %>
-            </section>
-          <% } %>
-          <% if(earnings.length){ %>
-            <section class="summary generalFinanceGroup" aria-label="Posted net income">
-              <h3>Posted net income</h3>
-              <p class="tiny"><%= filters.from===filters.to?filters.from:filters.from+' – '+filters.to %></p>
-              <% earnings.forEach(row=>{ %><div class="sumRow"><span>Total <%= displayCurrency(row.currency) %></span><b><%= displayMoney(row.formatted) %></b></div><% }); %>
-              <% earningsModules.forEach(module=>module.net.forEach(row=>{ %>
                 <div class="sumRow"><span><%= moduleLabel(module.moduleKey) %> · <%= displayCurrency(row.currency) %></span><b><%= displayMoney(row.formatted) %></b></div>
               <% })); %>
             </section>

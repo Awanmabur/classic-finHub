@@ -12,6 +12,7 @@ async function fromDetail(conn,tenant,detail){
  const branch=await branchModel(conn).findOne({_id:row.branchId,status:'active'}).select('name currency timeZone').lean();
  const zone=businessTime.forBranch(branch);
  const lines=[];
+ const reversed=detail.source?.status==='reversed_manual';
  let partyLabel='Customer',party='Customer account or walk-in customer';
  const money=(value,currency)=>format(value,currency);
  if(row.sourceType==='forex'){
@@ -25,7 +26,9 @@ async function fromDetail(conn,tenant,detail){
   if(BigInt(String(s.feeMinor||'0'))!==0n)lines.push(['Recorded fee',money(s.feeMinor,s.currency)]);
   if(row.sourceType==='money_transfer'){
    partyLabel='Receiver';party=String(s.receiverName||'Receiver details held with original transfer');
-   lines.push(['Transfer stage',row.action==='transfer_collect'?'Cash collection posted; payout pending':'Receiver payout posted']);
+   if(row.action==='transfer_collect'){
+    lines.push(['Payout status',detail.source?.status==='paid_out_manual'?'Paid out':'Outstanding']);
+   }
    if(row.payoutFx)lines.push(['Receiver cash paid',money(row.payoutFx.payoutMinor,row.payoutFx.targetCurrency)]);
   }else if(row.sourceType==='banking'){
    partyLabel='Account operation';party=String(s.kind||'Banking instruction').replaceAll('_',' ');
@@ -35,15 +38,12 @@ async function fromDetail(conn,tenant,detail){
  lines.push(['Checked evidence reference',String(row.evidenceReference)]);
  return {
   documentType:row.sourceType==='money_transfer'?
-    (row.action==='transfer_collect'?'Transfer collection acknowledgement':'Transfer payout acknowledgement'):
-    row.sourceType==='forex'?'Currency exchange acknowledgement':'Internal banking posting acknowledgement',
+    (row.action==='transfer_collect'?'Transfer collection receipt':'Transfer payout receipt'):
+    row.sourceType==='forex'?'Currency exchange receipt':'Banking transaction receipt',
   reference:'CFH-POST-'+String(row._id).toUpperCase(),
   branch:branch?.name||'Recorded operating branch',timeZone:zone,
   recordedAt:businessTime.format(row.reviewedAt||row.updatedAt||row.createdAt,zone),
-  partyLabel,customer:party,status:'Posted to internal financial books',lines,reversed:false,
-  warning:row.action==='transfer_collect'?
-   'Collection was posted internally. The receiver payout is still outstanding. This is not a paid-out receipt or proof of provider settlement.':
-   'This confirms a posted manual financial record and its audited evidence. It is not proof of external bank, network, or provider settlement.',
+  partyLabel,customer:party,status:reversed?'Reversed':'Posted to financial books',lines,reversed,
   returnUrl:'/tenant/funded/'+String(row._id)
  };
 }

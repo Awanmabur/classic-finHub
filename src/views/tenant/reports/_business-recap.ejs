@@ -47,11 +47,15 @@
             <h3 id="recap-<%= row.currency %>"><%= currencyLabel(row.currency) %></h3>
             <div class="generalNetResult<%= net!==null&&net<0n?' isLoss':net!==null&&net>0n?' isProfit':'' %>">
               <span><%= label %></span>
-              <strong><%= net===null?'—':formatMoney(row.netMinor,row.currency) %></strong>
+              <strong><%= net===null?'No posted earnings':formatMoney(row.netMinor,row.currency) %></strong>
             </div>
             <dl class="generalCurrencyFacts">
               <div><dt>Transactions</dt><dd><%= row.count==null?'—':numbers.format(row.count) %></dd></div>
               <div><dt>Transaction amount</dt><dd><%= row.amountMinor==null?'—':formatMoney(row.amountMinor,row.currency) %></dd></div>
+              <% if(net!==null){ %>
+                <div><dt>Posted income</dt><dd><%= formatMoney(row.incomeMinor,row.currency) %></dd></div>
+                <div><dt>Posted expenses</dt><dd><%= formatMoney(row.expenseMinor,row.currency) %></dd></div>
+              <% } %>
             </dl>
           </section>
           <% } %>
@@ -68,7 +72,7 @@
    </div>
    <div class="cardBody">
      <%- include('_summary-table',{data:summary,rows:report.byModule,moduleRows:true,compact:true,label:'Profit, loss and activity by module and currency'}) %>
-     <p class="tiny generalReportNote">Profit or loss comes from posted income and expenses. The overall count includes each exchange once.</p>
+     <p class="tiny generalReportNote">Profit or loss uses posted income and expenses. Forex trading gains require recorded purchase costs. The overall count includes each exchange once.</p>
    </div>
  </section>
 <% } %>

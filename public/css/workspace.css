@@ -704,6 +704,16 @@
 .generalBusinessModules .generalReportNote{
  margin-top:9px;
 }
+.cashCountConfirmation{
+ display:flex;
+ align-items:flex-start;
+ gap:8px;
+ margin-bottom:10px;
+ line-height:1.4;
+}
+.cashCountConfirmation input{
+ margin:0.2em 0 0;
+}
 #workspaceContent .generalReportFilters.generalActivitySourceOnly{
  grid-template-columns:minmax(140px,280px) auto;
  justify-content:start;

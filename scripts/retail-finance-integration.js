@@ -90,18 +90,22 @@ async function run(){
  assert.equal(await balance(),100000n,'Application never subtracts cash');
  await assert.rejects(loan.review(conn,tenant,banker,issued.loan._id,{decision:'approve',
   reason:'Self-approval of the loan would be forbidden.'}),e=>e.status===403);
- await loan.review(conn,tenant,manager,issued.loan._id,{decision:'approve',
-  reason:'Second-person borrower verification in scratch scenario'});
+ await assert.rejects(loan.disburse(conn,tenant,banker,issued.loan._id,{accountId:fmt(fund._id),
+  reference:'BANK-LOAN-UNAUTHORIZED-'+nonce}),e=>e.status===403);
+ assert.equal((await loanModel.models(conn).loan.findById(issued.loan._id)).status,'requested');
  const loanLive=await loan.disburse(conn,tenant,manager,issued.loan._id,{accountId:fmt(fund._id),
   reference:'BANK-LOAN-DISB-'+nonce});
  assert.equal(loanLive.status,'active');
  assert.equal(await balance(),80000n,'Disbursement subtracts actual bank funds');
+ await assert.rejects(loan.disburse(conn,tenant,manager,issued.loan._id,{accountId:fmt(fund._id),
+  reference:'BANK-LOAN-DISB-'+nonce}),e=>e.status===409);
+ assert.equal(await balance(),80000n,'Retried disbursement cannot deduct funds again');
  const repayInput={idempotencyKey:random(),accountId:fmt(fund._id),amount:'11000',
   reference:'BANK-LOAN-REPAY-'+nonce};
- const repayment=await loan.repay(conn,tenant,banker,issued.loan._id,repayInput);
+ const repayment=await loan.repay(conn,tenant,owner,issued.loan._id,repayInput);
  assert.equal(String(repayment.payment.interestMinor),'1000','Interest collected separately');
  assert.equal(String(repayment.payment.principalMinor),'10000');
- assert.equal((await loan.repay(conn,tenant,banker,issued.loan._id,repayInput)).duplicate,true);
+ assert.equal((await loan.repay(conn,tenant,owner,issued.loan._id,repayInput)).duplicate,true);
  assert.equal(await balance(),91000n);
  await assert.rejects(loan.repay(conn,tenant,banker,issued.loan._id,{...repayInput,
   idempotencyKey:random(),amount:'12000'}),e=>e.status===409);
@@ -140,7 +144,7 @@ async function run(){
  assert.equal(airReceipt.reference,sale.record.reference);
  assert(airReceipt.lines.some(line=>line[0]==='Sale amount'&&line[1].includes('1,000')));
  assert.equal(airReceipt.reversed,false);
- assert.match(airReceipt.warning,/not proof of a successful telecom top-up/);
+ assert.equal(airReceipt.warning,undefined,'Final sale receipts omit the warning');
  await assert.rejects(receipts.loanPayment(conn,tenant,momo,issued.loan._id,repayment.payment._id),e=>e.status===403);
  await assert.rejects(receipts.airtimeSale(conn,tenant,momo,repayment.payment._id),e=>e.status===404);
  const report=await air.list(conn,tenant,owner);
@@ -210,9 +214,9 @@ async function run(){
   reason:'Already refunded and recorded on its source ledger',
   reference:'REFUNDED-MTN-SALE-'+nonce,providerReversed:'yes',fundsReturned:'yes'}),e=>e.status===409);
  await assert.rejects(air.reverseRecorded(conn,tenant,owner,purchase.record._id,{
-  reason:'The original purchaser cannot independently approve the supplier refund',
-  reference:'REFUNDED-MTN-STOCK-'+nonce,providerReversed:'yes',fundsReturned:'yes'}),e=>e.status===409);
- await air.reverseRecorded(conn,tenant,manager,purchase.record._id,{
+  reason:'Funds have not been returned by the supplier yet',
+  reference:'UNCONFIRMED-MTN-STOCK-'+nonce,providerReversed:'yes'}),e=>e.status===409);
+ await air.reverseRecorded(conn,tenant,owner,purchase.record._id,{
   reason:'Unused bulk stock fully returned to its source supplier',
   reference:'REFUNDED-MTN-STOCK-'+nonce,providerReversed:'yes',fundsReturned:'yes'});
  assert.equal(await balance(),101000n);
@@ -231,7 +235,8 @@ async function run(){
  await assert.rejects(loan.reverseRepayment(conn,tenant,manager,issued.loan._id,lastPayment._id,{
   reason:'Already refunded and cannot reverse a repayment a second time',
   reference:'REFUNDED-LOAN-LAST-'+nonce}),e=>e.status===409);
- await loan.reverseRepayment(conn,tenant,manager,issued.loan._id,firstPayment._id,{
+ assert.equal(String(firstPayment.createdBy),owner.id);
+ await loan.reverseRepayment(conn,tenant,owner,issued.loan._id,firstPayment._id,{
   reason:'Earlier borrower payment fully refunded on verified evidence',
   reference:'REFUNDED-LOAN-FIRST-'+nonce});
  assert.equal(await balance(),80000n);

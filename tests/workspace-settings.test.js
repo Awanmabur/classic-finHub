@@ -52,7 +52,7 @@ test('saved receipt wording is escaped while immutable transaction references re
  const record={_id:'507f1f77bcf86cd799439013',operation:'cash_in',createdAt:new Date(),network:'MTN',networkReference:'ORIGINAL-NETWORK-123',customer:'Customer',status:'pending_verification',reviewState:'awaiting_review',correctionState:'none'};
  const html=await ejs.renderFile(path.resolve(__dirname,'../src/views/tenant/mobile-money/acknowledgement.ejs'),{record,reference:'CFH-ACK-IMMUTABLE',amount:'UGX 1,000',fee:'UGX 0',identity:{name:'<script>unsafe()</script>',template:'Standard',supportPhone:'+256700123456',footerNote:'<img src=x onerror=alert(1)>'}});
  assert.match(html,/CFH-ACK-IMMUTABLE/);assert.match(html,/ORIGINAL-NETWORK-123/);
- assert.doesNotMatch(html,/<script>unsafe|<img src=x/);assert.match(html,/&lt;script&gt;unsafe/);assert.match(html,/NOT PROOF OF PAYMENT OR SETTLEMENT/);
+ assert.doesNotMatch(html,/<script>unsafe|<img src=x/);assert.match(html,/&lt;script&gt;unsafe/);assert.match(html,/funds posting is unavailable/i);
  const csv=service.auditCsv([{createdAt:new Date('2026-11-06'),action:'=HYPERLINK("unsafe")',actorId:'actor',targetId:'target'}]);
  assert.match(csv,/"'=HYPERLINK/);
 });

@@ -1,12 +1,15 @@
 (() => {
   const track = document.getElementById('businessCardsTrack');
   if (!track) return;
-  const buttons = Array.from(document.querySelectorAll('[data-business-scroll]'));
+  const controls = track.previousElementSibling;
+  if (!controls?.classList.contains('businessShowcaseControls')) return;
+  const buttons = Array.from(controls.querySelectorAll('[data-business-scroll]'));
   const update = () => {
     const max = Math.max(0, track.scrollWidth - track.clientWidth);
+    controls.hidden = max < 2;
     for (const button of buttons) {
       const dir = Number(button.dataset.businessScroll);
-      button.disabled = max < 2 || (dir < 0 ? track.scrollLeft <= 2 : track.scrollLeft >= max - 2);
+      button.disabled = dir < 0 ? track.scrollLeft <= 2 : track.scrollLeft >= max - 2;
     }
   };
   buttons.forEach(button => button.addEventListener('click', () => {

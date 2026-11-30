@@ -28,6 +28,17 @@ async function main(){
  const auth=()=>({tenant,actor:operator});async function post(input,actor=operator,authorization=null){const session=await conn.startSession();try{let result;await session.withTransaction(async()=>{result=await treasury.applyMovements(conn,session,authorization||{tenant,actor},{branchId:String(branch._id),sourceType:'mobile_money',description:'Manual cash and wallet operation from actual evidence',...input});});return result;}finally{await session.endSession();}}
  await assert.rejects(post({sourceRef:'UNOPENED-REFERENCE',legs:[{accountId:wallet._id,deltaMinor:'-1'},{accountId:drawer._id,deltaMinor:'1'}]}),e=>e.status===409);
  await opening(wallet,'10000');await opening(drawer,'1000');
+ const staffDay={directMatched:true};
+ await assert.rejects(cash.open(conn,tenant,operator,{openingCash:'999'},staffDay),e=>e.status===409);
+ const countedDay=await cash.open(conn,tenant,operator,{openingCash:'1000'},staffDay);
+ assert.equal(countedDay.status,'open');
+ assert.equal(String(countedDay.openingVerifiedBy),operator.id);
+ const finalCount=await cash.submit(conn,tenant,operator,countedDay._id,{
+  closingFromBook:'on',physicalCountConfirmed:'on',countedBookMinor:'1000'
+ },staffDay);
+ assert.equal(finalCount.status,'approved');
+ assert.equal(String(finalCount.varianceMinor),'0');
+ assert.equal(String((await book.models(conn).account.findById(drawer._id)).bookBalanceMinor),'1000');
  const shift=await cash.open(conn,tenant,operator,{openingCash:'1000'});await cash.decideOpening(conn,tenant,reviewer,shift._id,{decision:'approve',note:'Independent opening drawer count was checked'});
  // Direct funds: existing verified assets move in ONE Mongo transaction,
  // without a second human decision or a new source of spendable money.
@@ -646,6 +657,49 @@ async function main(){
 
  }finally{
   await new Promise(resolve=>listener.close(resolve));
+ }
+ // Owner rate and provider-credit forms complete in the same transaction.
+ const networkTariffs=require('../src/tenant/pricing/networkTariffService');
+ const businessTime=require('../src/utils/businessTime');
+ const day=businessTime.localDay(new Date(),businessTime.forBranch(branch));
+ const rateSheet={network:'MTN',operation:'cash_in',scheduleKind:'agent_commission',currency:'UGX',
+  branchId:String(branch._id),effectiveFrom:day,expiresAt:'',evidenceReference:'Test owner network statement',bands:'100, 10000, flat, 125'};
+ const tariff=await networkTariffs.propose(conn,tenant,owner,rateSheet,{ownerDirect:true});
+ assert.equal(tariff.status,'approved');
+ const replacement=await networkTariffs.proposeRevision(conn,tenant,owner,String(tariff._id),{
+  effectiveFrom:day,bands:'100, 10000, flat, 150',evidenceReference:'Test reference for a replacement rate sheet'
+ },{ownerDirect:true});
+ assert.equal(replacement.status,'approved');
+ assert.equal((await networkTariffs.read(conn,tenant,owner)).find(row=>String(row._id)===String(tariff._id)).status,'retired');
+ const commissionWallet=await treasury.createAccount(conn,tenant,owner,{kind:'wallet',network:'MTN',currency:'UGX',
+  name:'Test commission wallet',operatorId:owner.id,isDefault:false,accountReference:'Test dedicated statement wallet'});
+ const commissionOpening=await treasury.requestObservation(conn,tenant,owner,commissionWallet._id,{
+  kind:'opening',actualBalance:'0',observedAt:requestedAt,evidenceType:'provider_app',
+  evidenceReference:'STATEMENT-OPENING-'+nonce,note:'Statement opening before the test commission credit',
+  idempotencyKey:crypto.randomUUID()
+ });
+ await treasury.reviewObservation(conn,tenant,owner,commissionOpening.observation._id,{
+  decision:'approve',note:'Owner confirmed the earlier statement opening'
+ });
+ const commissions=require('../src/tenant/pricing/commissionPayoutService');
+ const credit={walletAccountId:String(commissionWallet._id),network:'MTN',currency:'UGX',providerReference:'COM-'+nonce,
+  statementEvidence:'Test statement credit with no taxes or charges',amount:'12',grossAmount:'12',taxWithheld:'0',providerCost:'0',
+  creditedAt:new Date(Date.now()+3*3600000).toISOString().slice(0,16)};
+ const oldGate=process.env.ENABLE_MOMO_COMMISSION_POSTING;
+ try{
+  process.env.ENABLE_MOMO_COMMISSION_POSTING='false';
+  await assert.rejects(commissions.propose(conn,tenant,owner,credit,{ownerDirect:true}),{status:503});
+  assert.equal(String((await book.models(conn).account.findById(commissionWallet._id)).bookBalanceMinor),'0');
+  process.env.ENABLE_MOMO_COMMISSION_POSTING='true';
+  const posted=await commissions.propose(conn,tenant,owner,credit,{ownerDirect:true});
+  assert.equal(posted.status,'posted');
+  assert.equal(posted.reviewedBy,null);
+  assert(posted.journalBatchId);
+  await assert.rejects(commissions.propose(conn,tenant,owner,credit,{ownerDirect:true}),{status:409});
+  assert.equal(String((await book.models(conn).account.findById(commissionWallet._id)).bookBalanceMinor),'12');
+ }finally{
+  if(oldGate===undefined)delete process.env.ENABLE_MOMO_COMMISSION_POSTING;
+  else process.env.ENABLE_MOMO_COMMISSION_POSTING=oldGate;
  }
  await Tenant.updateOne({_id:tenant._id},{$set:{enabledModules:[]},$inc:{__v:1}});await assert.rejects(treasury.balanceSnapshot(conn,tenant,owner),e=>e.status===403);
  console.log('PASS: Treasury real independent opening evidence, exact posted funds and cash, balanced journals, idempotency, insufficient-float and mismatch holds, dated checkpoints, explicit suspense adjustments, late-entry invalidation, historical-maker correction, concurrent balance guards, audit rollback, append-only history, live revocation and tenant isolation.');

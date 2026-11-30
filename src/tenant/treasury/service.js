@@ -774,8 +774,18 @@ async function reverseMovements(conn,session,authorization,input,internal={}){
      reversalSourceRef!==`${expenseId}:expense-reversal:${(expense.postingSequence||0)+1}`)
    throw fail('The owner reversal must match the original expense posting',403);
  }
+ const retailId=internal.ownerRetailCorrectionId;
+ if(retailId){
+  if(current.actor.role!=='Tenant Owner'||!['airtime','loans'].includes(sourceType))throw fail('Tenant owner retail correction required',403);
+  const filter={_id:oid(retailId,'retail correction'),tenantId:current.tenant._id,branchId:batch.branchId,batchId:batch._id};
+  const original=sourceType==='airtime'?
+   await require('../retailFinance/airtime.models').models(conn).record.exists(filter).session(session):
+   await require('../retailFinance/loans.models').models(conn).payment.findOne(filter).select('loanId').session(session).lean();
+  const expected=sourceType==='airtime'?`AIR:REV:${retailId}`:`LOAN:${original?.loanId}:REV:${retailId}`;
+  if(!original||reversalSourceRef!==expected)throw fail('The owner correction must match the original retail posting',403);
+ }
  const prior=await models(conn).batch.findOne({reversesBatchId:batch._id}).session(session).lean();if(prior){if(prior.sourceRef!==reversalSourceRef)throw fail('This source has already been corrected',409);return {batch:prior,movements:await models(conn).movement.find({batchId:prior._id}).session(session).lean(),journalIds:prior.journalIds,duplicate:true};}
- if(!correctionId&&!expenseId&&String(batch.operatingActorId||batch.actorId)===current.actor.id)throw fail('A different person must approve reversal of the original funds entry',403);
+ if(!correctionId&&!expenseId&&!retailId&&String(batch.operatingActorId||batch.actorId)===current.actor.id)throw fail('A different person must approve reversal of the original funds entry',403);
  const movements=await models(conn).movement.find({batchId:batch._id}).session(session).lean(),funds=await models(conn).account.find({_id:{$in:movements.map(m=>m.accountId)}}).session(session).lean(),fundIds=new Set(funds.map(account=>String(account.ledgerAccountId)));
  const postings=await core.ledgerPostingModel(conn).find({journalId:{$in:batch.journalIds}}).session(session).lean();
  const ledgerLines=postings.filter(posting=>!fundIds.has(String(posting.accountId))).map(posting=>({currency:posting.currency,accountId:String(posting.accountId),side:opposite(posting.side),amountMinor:String(posting.amountMinor)}));

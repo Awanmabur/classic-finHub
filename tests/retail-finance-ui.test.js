@@ -21,11 +21,11 @@ test('loan portfolio, borrower and product forms render with CSRF and no second 
  assert.match(html,/Flat interest \(basis points\)/);
  assert.doesNotMatch(html,/name="branchId"/);
 });
-test('loan detail retains original repayment and independent correction controls',async()=>{
+test('loan detail retains the original repayment and lets its owner record the correction',async()=>{
  const loan={_id:other,applicationRef:'LN-REAL',status:'active',currency:'UGX',reason:'Real money evidence',
   customerId:id,branchId:id,principalMinor:'20000',interestMinor:'1000',principalOutstandingMinor:'5000',
   interestOutstandingMinor:'0',dueAt:new Date('2026-11-24T12:00:00Z')};
- const payment={_id:'507f1f77bcf86cd799439055',createdBy:other,createdAt:new Date('2026-11-22T12:00:00Z'),
+ const payment={_id:'507f1f77bcf86cd799439055',createdBy:id,createdAt:new Date('2026-11-22T12:00:00Z'),
   amountMinor:'1000',principalMinor:'900',interestMinor:'100',currency:'UGX',reference:'RECEIPT-REAL'};
  const html=await ejs.renderFile(file('loans/detail.ejs'),{...shared,data:{
   loan,payments:[payment],customer:{name:'Borrower'},corrections:[],funds:[{_id:id,name:'Bank',branchId:id,currency:'UGX'}],
@@ -35,8 +35,19 @@ test('loan detail retains original repayment and independent correction controls
  assert.match(html,/repayments\/507f1f77bcf86cd799439055\/reverse/);
  assert.match(html,/RECEIPT-REAL/);assert.match(html,/name="_csrf" value="test-csrf"/);
 });
-test('airtime sale and returned funds render independent corrections, stock and manual delivery warning',async()=>{
- const sale={_id:other,inventoryId:id,createdBy:other,type:'sale',network:'MTN',
+test('an authorized issuer can directly disburse a saved loan application',async()=>{
+ const loan={_id:other,applicationRef:'LN-REQUEST',status:'requested',currency:'UGX',reason:'Working capital',
+  branchId:id,principalMinor:'20000',interestMinor:'1000',principalOutstandingMinor:'0',interestOutstandingMinor:'0'};
+ const html=await ejs.renderFile(file('loans/detail.ejs'),{...shared,data:{
+  loan,payments:[],corrections:[],funds:[{_id:id,name:'Funding bank',branchId:id,currency:'UGX'}],
+  format:fmt,formatDate:()=> '2026-11-22',canDisburse:true,canDecline:true
+ }});
+ assert.match(html,/\/tenant\/loans\/507f191e810c19729de860ea\/disburse/);
+ assert.match(html,/Verified disbursement evidence reference/);
+ assert.doesNotMatch(html,/Independent loan decision|value="approve"/);
+});
+test('airtime sale offers the owner a verified refund correction of their own record',async()=>{
+ const sale={_id:other,inventoryId:id,createdBy:id,type:'sale',network:'MTN',
   currency:'UGX',phone:'+211912345678',reference:'MTN-PROVIDER-REF',
   retailMinor:'1000',costMinor:'600',profitMinor:'400'};
  const html=await ejs.renderFile(file('airtime/index.ejs'),{...shared,data:{
@@ -75,5 +86,6 @@ test('real loan and airtime receipts are linked to scoped immutable records and 
  assert.match(html,/LN-REC-123/);assert.match(html,/SSP 5,000/);
  assert.match(html,/&lt;script&gt;attack\(\)&lt;\/script&gt;/);assert.doesNotMatch(html,/<script>attack/);
  assert.match(html,/&lt;img src=x onerror=alert\(1\)&gt;/);assert.doesNotMatch(html,/<img src=x onerror/);
- assert.match(html,/PROVIDER NOT VERIFIED/);
+ assert.match(html,/Print receipt/);
+ assert.doesNotMatch(html,/PROVIDER NOT VERIFIED|Source record is internal/);
 });

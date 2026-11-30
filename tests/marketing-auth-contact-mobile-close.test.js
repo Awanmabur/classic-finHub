@@ -67,7 +67,7 @@ test('new Loan Management recording requires real borrower, entitlement and bala
  assert.match(service,/treasury\.applyMovements/);
  assert.match(service,/loan_receivable/);
  assert.match(service,/idempotencyKey/);
- assert.match(service,/status:'approved'/);
+ assert.ok(service.includes("status:{$in:['requested','approved']}"));
  assert.doesNotMatch(service,/provider\.send|transferToBank|autoDisburse/);
 });
 test('No cross-currency cash-first Deposit or settlement implementation was changed',()=>{

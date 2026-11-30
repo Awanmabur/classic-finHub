@@ -4,6 +4,7 @@ const {hasModuleForUser,hasPermission}=require('../services/moduleAccess.service
 const {cashSessionModel}=require('../models');
 const cash=require('../services/cashDrawer.service');
 const mobile=require('../services/mobileMoney.service');
+const receiptPrint=require('../services/receiptPrint.service');
 const {flash}=require('../../utils/view');
 const {cashDayUrl,cashDayError}=require('./cashControl.routes');
 function fail(message,status=400){return Object.assign(new Error(message),{status});}
@@ -17,8 +18,12 @@ module.exports=function dayControlRoutes({renderTenant,recordScope}){
    const choices=await Promise.all(modules.filter(([key,permission])=>hasModuleForUser(req.tenant,req.user,key)&&hasPermission(req.user,permission)).map(async([key,permission,model,route])=>{
     const scope=recordScope(req);
     if(key!=='mobile_money'){delete scope.operatorId;if(['Money Transfer Operator','Banking Operator','Forex Operator'].includes(req.user.role))scope.createdBy=req.user.id;}
-    const row=await require('../models')[model](req.tenantDb).findOne(scope).select('_id createdAt').sort({createdAt:-1,_id:-1}).lean();
-    return row?{createdAt:row.createdAt,href:`/tenant/${route}/${row._id}${['mobile_money','money_transfer'].includes(key)?'/acknowledgement':''}`}:null;
+    const statement=key==='mobile_money'||key==='money_transfer';
+    const posted=key==='mobile_money'?receiptPrint.mobileReceiptFilter():key==='money_transfer'?receiptPrint.transferReceiptFilter():
+     {status:'posted_manual',manualExecutionId:{$type:'objectId'}};
+    const row=await require('../models')[model](req.tenantDb).findOne({...scope,...posted})
+     .select('_id createdAt manualExecutionId').sort({createdAt:-1,_id:-1}).lean();
+    return row?{createdAt:row.createdAt,href:statement?`/tenant/${route}/${row._id}/acknowledgement`:`/tenant/funded/${row.manualExecutionId}/receipt`}:null;
    }));
    const latest=choices.filter(Boolean).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))[0];
    res.set('Cache-Control','private, no-store');
@@ -43,8 +48,8 @@ module.exports=function dayControlRoutes({renderTenant,recordScope}){
   try{
    const shift=await ownShift(req);
    if(!shift||String(shift._id)!==String(req.body.shiftId))throw fail('Your open cash shift changed. Refresh and try again.',409);
-   const closed=await cash.submit(req.tenantDb,req.tenant,req.user,shift._id,req.body,{ownerDirect:true});
-   flash(req,'good',closed.status==='approved'?'Day closed. Cash count reconciled.':'Closing count sent for review.');
+   const closed=await cash.submit(req.tenantDb,req.tenant,req.user,shift._id,req.body,{ownerDirect:true,directMatched:true});
+   flash(req,'good',closed.status==='approved'?'Day closed. Cash count reconciled.':'Closing count saved for owner reconciliation.');
    require('../services/branchView.service').followRecord(req,shift);
    res.redirect(303,req.user.role==='Tenant Owner'||req.body.returnToDay==='1'?cashDayUrl(shift.currency):`/tenant/cash/shifts/${shift._id}`);
   }catch(error){cashDayError(req,res,next,error);}

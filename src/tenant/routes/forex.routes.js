@@ -17,23 +17,21 @@ module.exports=function routes({renderTenant}){
    const branchList=await available(req);
    const selectedId=String(req.operationBranch?._id || '');
    const selected=branchList.find(b=>String(b._id)===selectedId);
-   const [formChoices,rates,records,rateQueue,quoteQueue,retiredRates]=await Promise.all([
+   const [formChoices,rates,records,rateQueue,retiredRates]=await Promise.all([
     selected?fx.entryRateChoices(req.tenantDb,req.tenant,require('../services/branchView.service').withoutReadView(req.user),selected):{rates:[],expiredPairs:[]},
     fx.listRates(req.tenantDb,req.tenant,req.user,{status:'active'}),
     fx.listQuotes(req.tenantDb,req.tenant,req.user),
     fx.reviewer(req.user)&&hasPermission(req.user,'forex.rate_review')?fx.rateReviewQueue(req.tenantDb,req.tenant,req.user):[],
-    fx.reviewer(req.user)&&hasPermission(req.user,'forex.quotes.review')?fx.quoteReviewQueue(req.tenantDb,req.tenant,req.user):[],
     selected&&req.query.rates==='retired'?fx.listRates(req.tenantDb,req.tenant,require('../services/branchView.service').withoutReadView(req.user),{status:'retired',branchId:selectedId}):[]]);
    renderTenant(req,res,'forex/index','Forex Rates & Quotes','Active rates, customer quotations and cashier-confirmed manual exchanges.',{
     financeOverview:await require('../services/financeOverview.service').moduleOverview(req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey:'forex'}),
-     branches:branchList,formRates:formChoices.rates,expiredPairs:formChoices.expiredPairs,rates,records,rateQueue,quoteQueue,retiredRates,
+     branches:branchList,formRates:formChoices.rates,expiredPairs:formChoices.expiredPairs,rates,records,rateQueue,retiredRates,
     showRetiredRates:req.query.rates==='retired',selectedBranchId:selected?selectedId:null,
     currencyChoices:selected?require('../services/branchCurrency.service').options(selected):[],
-    canPropose:fx.operator(req.user)&&hasPermission(req.user,'forex.rate_manage'),
+    canPropose:fx.canSetRate(req.user),
     canMobileFx:require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'mobile_money'),
     canQuote:fx.operator(req.user)&&hasPermission(req.user,'forex.quotes.create'),
     canRateReview:fx.reviewer(req.user)&&hasPermission(req.user,'forex.rate_review'),
-    canQuoteReview:fx.reviewer(req.user)&&hasPermission(req.user,'forex.quotes.review'),
     idempotencyKey:crypto.randomUUID(),amountLabel:fx.amountLabel,
     rateDisplay:require('../services/forexRateUnits.service').display
    });
@@ -41,12 +39,8 @@ module.exports=function routes({renderTenant}){
  });
  router.post('/rates',requirePermission('forex.rate_manage'),financial,async(req,res,next)=>{
   try{
-   const proposed=await fx.proposeRate(req.tenantDb,req.tenant,req.user,req.body);
-   if(req.user.role==='Tenant Owner'&&hasPermission(req.user,'forex.rate_review')){
-    await fx.decideRate(req.tenantDb,req.tenant,req.user,String(proposed._id),{
-     decision:'approve',note:'Authorized owner activated branch exchange rate'});
-    flash(req,'good','Buy/Sell rate activated and audited. Cashier trades no longer wait for routine approval.');
-   }else flash(req,'good','Rate submitted for authorized review.');
+   await fx.proposeRate(req.tenantDb,req.tenant,req.user,req.body,{activate:true});
+   flash(req,'good','Exchange rate saved and active.');
    res.redirect(303,'/tenant/forex');
   }catch(e){next(e);}
  });
@@ -59,7 +53,7 @@ module.exports=function routes({renderTenant}){
  });
  router.post('/rates/:id/review',requirePermission('forex.rate_review'),financial,async(req,res,next)=>{
   try{await fx.decideRate(req.tenantDb,req.tenant,req.user,req.params.id,req.body);
-   flash(req,'good','Independent rate decision recorded. This is not a verified market price.');res.redirect(303,'/tenant/forex');
+   flash(req,'good','Rate decision saved.');res.redirect(303,'/tenant/forex');
   }catch(e){next(e);}
  });
  router.post('/quotes',requirePermission('forex.quotes.create'),financial,async(req,res,next)=>{
@@ -80,14 +74,12 @@ module.exports=function routes({renderTenant}){
   try{const quote=await fx.detail(req.tenantDb,req.tenant,req.user,req.params.id);
    const pendingMovement=await require('../funded/models').models(req.tenantDb).execution.findOne({sourceType:'forex',sourceId:quote._id,status:'pending_review'}).select('_id createdBy').lean();
    const afterBalances=await require('../services/recordBalances.service').forRecord(req.tenantDb,req.tenant,req.user,'forex',quote);
-   renderTenant(req,res,'forex/detail','Forex Quote','Locked quotation details and independently reviewed manual exchange entries.',{
+   renderTenant(req,res,'forex/detail','Forex Quote','Saved quotation and exchange details.',{
     quote,afterBalances,amountLabel:fx.amountLabel,
     pendingMovementId:pendingMovement&&(req.user.role!=='Forex Operator'||String(pendingMovement.createdBy)===String(req.user.id))?pendingMovement._id:null,
     canRecordManual:!pendingMovement&&fx.operator(req.user)&&hasPermission(req.user,'forex.quotes.create')&&hasPermission(req.user,'treasury.view')&&
      (req.user.role==='Tenant Owner'||String(quote.createdBy)===String(req.user.id))&&String(req.operationBranch?._id||'')===String(quote.branchId)&&
      ['quoted','approved_pending_execution'].includes(quote.status)&&['buy','sell'].includes(quote.operation)&&new Date(quote.expiresAt)>new Date(),
-    canReview:quote.operation==='quote'&&quote.status==='quoted'&&new Date(quote.expiresAt)>new Date()&&fx.reviewer(req.user)&&
-     hasPermission(req.user,'forex.quotes.review')&&(String(quote.createdBy)!==String(req.user.id)||require('../services/reviewPolicy').canSelfReviewRoutine(req.user,quote.branchId)),
     canCancel:quote.status==='quoted'&&(req.user.role==='Tenant Owner'||String(quote.createdBy)===String(req.user.id))
    });
   }catch(e){next(e);}

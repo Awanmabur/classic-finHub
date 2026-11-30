@@ -37,9 +37,18 @@ async function confirmOwnerCount(conn,session,authorization,observationId,reason
   await funds.reconcileOwnerObservationInSession(conn,session,authorization,observationId,{reason,idempotencyKey:randomUUID()});
  return observation;
 }
+async function authorizeStaffCount(conn,session,tenant,actor,branchId){
+ const current=await require('../treasury/service').access(conn,tenant,actor,{permission:'treasury.observe',session,fence:true});
+ allowed(current.tenant,current.actor);
+ if(!opener(current.actor)||String(current.actor.branchId)!==String(branchId))
+  throw fail('Only the assigned operator can confirm this cash drawer count',403);
+ return current;
+}
 async function open(conn,tenant,actor,input={},options={}){
  allowed(tenant,actor);if(!opener(actor))throw fail('Not permitted to open cash shifts',403);
  const ownerDirect=options.ownerDirect===true&&actor.role==='Tenant Owner';
+ const staffDirect=options.directMatched===true&&actor.role!=='Tenant Owner';
+ const opensNow=ownerDirect||staffDirect;
  const branchId=String((await require('./transactionBranch.service').resolveTransactionBranch(conn,actor,input))._id),operatorId=id(actor.id);
  await ensureTenantIndexes(conn);
  const branch=await branchModel(conn).findOne({_id:branchId,status:'active'}).lean();
@@ -47,17 +56,20 @@ async function open(conn,tenant,actor,input={},options={}){
  const currency=require('./branchCurrency.service').resolve(branch,input.currency);
  const useBookCount=input.openingFromBook==='on';
  if(useBookCount&&input.physicalCountConfirmed!=='on')throw fail('Count physical cash and confirm it matches the current book before starting a shift',400);
- const manuallyCounted=useBookCount?null:ownerDirect?
+ const manuallyCounted=useBookCount?null:opensNow?
   require('../treasury/service').major(input.openingCash,currency):mobile.toMinor(input.openingCash,currency,true);
  const tx=await conn.startSession();let created;
  try{await tx.withTransaction(async()=>{
    const touched=await branchModel(conn).findOneAndUpdate({_id:branchId,status:'active'},{$inc:{revision:1}},{new:true,session:tx});
    if(!touched)throw fail('Branch unavailable',409);
    require('./branchCurrency.service').resolve(touched,currency);
+   if(staffDirect)await authorizeStaffCount(conn,tx,tenant,actor,branchId);
    if(await cashSessionModel(conn).exists({...activeFilter(branchId,operatorId,currency),status:{$in:['pending_open','open','submitted','disputed']}}).session(tx))throw fail('An unfinished cash shift already exists for this operator, branch and currency',409);
    const funds=require('../treasury/service'),fund=await funds.findAccount(conn,tx,{branchId,kind:'cash',currency,operatorId:actor.id});
    const verifiedFund=fund&&fund.openingBalanceMinor!==null&&fund.openingApprovedAt;
    if(ownerDirect&&!verifiedFund)throw fail('Add the starting balance to your cash account before opening the day.',409);
+   if(staffDirect&&(!verifiedFund||String(fund.operatorId)!==String(operatorId)))
+    throw fail('An assigned cash drawer with a confirmed starting balance is required to open Cash Day.',409);
    if(useBookCount&&(!fund||fund.openingBalanceMinor===null||!fund.openingApprovedAt||fund.status!=='active'||fund.reconciliationState!=='matched'))
     throw fail('An active, reconciled cash drawer is required to reuse the automatic book balance',409);
    const opening=useBookCount?String(fund.bookBalanceMinor):manuallyCounted;
@@ -68,7 +80,7 @@ async function open(conn,tenant,actor,input={},options={}){
     if(!ownerDirect&&(fund.status!=='active'||fund.reconciliationState!=='matched'))throw fail('Reconcile the actual cash account before opening another day',409);
     await funds.assertBookIntegrity(conn,tx,fund);
     const differs=minor(fund.bookBalanceMinor)!==BigInt(opening);
-    if(differs&&!ownerDirect)throw fail('The counted opening cash differs from the funds book. Record and reconcile the difference before opening.',409);
+    if(differs&&!ownerDirect)throw fail('The counted opening cash differs from the funds book. Ask the tenant owner to reconcile it before opening.',409);
     if(ownerDirect){
      if(fund.status==='archived')throw fail('Restore the cash account before opening the day.',409);
      const authorization=await funds.access(conn,tenant,actor,{permission:'treasury.review',session:tx,fence:true});
@@ -82,16 +94,17 @@ async function open(conn,tenant,actor,input={},options={}){
      await confirmOwnerCount(conn,tx,authorization,observed.observation._id,openingNote);
      observationId=observed.observation._id;
     }
+    if(staffDirect)openingNote='Operator counted and confirmed the matching opening cash.';
    }
-   [created]=await cashSessionModel(conn).create([{_id:shiftId,branchId,operatorId,currency,activeKey:key(branchId,operatorId,currency),openingMinor:decimal(opening),provisionalMovementMinor:decimal(0),status:ownerDirect?'open':'pending_open',
-    ...(ownerDirect?{treasuryOpeningObservationId:observationId,openingVerifiedBy:operatorId,openingVerifiedAt:new Date(),openingReviewNote:openingNote}:{}),
+   [created]=await cashSessionModel(conn).create([{_id:shiftId,branchId,operatorId,currency,activeKey:key(branchId,operatorId,currency),openingMinor:decimal(opening),provisionalMovementMinor:decimal(0),status:opensNow?'open':'pending_open',
+    ...(opensNow?{treasuryOpeningObservationId:observationId,openingVerifiedBy:operatorId,openingVerifiedAt:new Date(),openingReviewNote:openingNote}:{}),
     ...(fund&&fund.openingBalanceMinor!==null?{treasuryAccountId:fund._id,treasuryBoundAt:new Date(),treasuryBaselineMinor:decimal(opening)}:{})}],{session:tx});
-   if(created.treasuryAccountId&&!ownerDirect){
+   if(created.treasuryAccountId&&!opensNow){
     const authorization=await funds.access(conn,tenant,actor,{permission:'treasury.observe',session:tx,fence:true});
     const observed=await funds.requestObservationInSession(conn,tx,authorization,fund._id,{kind:'checkpoint',actualBalance:countAmount(opening,currency),observedAt:new Date().toISOString(),evidenceType:'cash_count',evidenceReference:`OPEN-SHIFT:${created._id}`,note:'Physical cash counted at the start of the operating day; independent verification required.',idempotencyKey:randomUUID()});
     created=await cashSessionModel(conn).findByIdAndUpdate(created._id,{$set:{treasuryOpeningObservationId:observed.observation._id}},{new:true,session:tx});
    }
-   await auditEventModel(conn).create([{action:'mobile_money.shift.opened',actorId:operatorId,targetId:created._id,metadata:{branchId:String(branchId),currency,ownerConfirmed:ownerDirect}}],{session:tx});
+   await auditEventModel(conn).create([{action:'mobile_money.shift.opened',actorId:operatorId,targetId:created._id,metadata:{branchId:String(branchId),currency,ownerConfirmed:ownerDirect,matchingCountConfirmed:staffDirect}}],{session:tx});
  });return created;
  }catch(e){if(e.code===11000)throw fail('An unfinished shift already exists for this operator, branch and currency',409);throw e;}
  finally{await tx.endSession();}
@@ -137,7 +150,7 @@ async function bindFundAccount(conn,session,account,balanceBeforeMinor,options={
   if(options.allowNoActiveShift&&!unfinished)return null;
   if(unfinished?.status==='disputed'&&!options.allowDisputed)
    throw fail('The assigned cash drawer is being recounted. Reconcile and close this Cash Day before posting new cash movements.',409);
-  throw fail('Open and independently verify the assigned operator cash drawer before posting cash movements',409);
+  throw fail('Open the assigned cash drawer in Cash Day before posting cash movements',409);
  }
  if(minor(shift.openingMinor)+minor(shift.provisionalMovementMinor)!==BigInt(String(balanceBeforeMinor))){
   const error=fail('Cash shift and cash-book balances are out of sync. No funds were posted. Check the assigned cash drawer, shift opening and any intervening movements; reconcile the difference before retrying.',409);
@@ -175,7 +188,7 @@ function assertSmsShiftTime(shift,receivedAt){
 async function assertSmsWithinShift(conn,tx,actor,branchId,currency,receivedAt){
  if(!receivedAt)return;
  const shift=await cashSessionModel(conn).findOne({...activeFilter(branchId,actor.id,currency),status:'open'}).session(tx).lean();
- if(!shift)throw fail('Open and independently verify your physical cash shift before recording an SMS transaction',409);
+ if(!shift)throw fail('Open your physical cash drawer in Cash Day before recording an SMS transaction',409);
  assertSmsShiftTime(shift,receivedAt);
 }
 // Atomic with the original network record, not with external provider settlement.
@@ -198,6 +211,7 @@ async function fenceRecordChange(conn,tx,record,offset=0n){
 async function submit(conn,tenant,actor,shiftId,input={},options={}){
  allowed(tenant,actor);if(!opener(actor))throw fail('Only the originating operator may submit counts',403);
  const ownerDirect=options.ownerDirect===true&&actor.role==='Tenant Owner';
+ const staffDirect=options.directMatched===true&&actor.role!=='Tenant Owner';
  await ensureTenantIndexes(conn);
  const tx=await conn.startSession();let result;
  try{await tx.withTransaction(async()=>{
@@ -206,6 +220,7 @@ async function submit(conn,tenant,actor,shiftId,input={},options={}){
    if(!result)throw fail('No editable shift belonging to this operator',409);
    const funds=require('../treasury/service');
    const ownerAuthorization=ownerDirect?await funds.access(conn,tenant,actor,{permission:'treasury.review',session:tx,fence:true}):null;
+   const staffAuthorization=staffDirect?await authorizeStaffCount(conn,tx,tenant,actor,result.branchId):null;
    const Money=mobileTransactionModel(conn);
    const outstanding=await Money.countDocuments({cashSessionId:result._id,$nor:[
      {status:'voided_internal',correctionState:'voided'},
@@ -235,8 +250,9 @@ async function submit(conn,tenant,actor,shiftId,input={},options={}){
    const expenseAggregation=await Expenses.aggregate([{$match:{cashSessionId:result._id,paymentMethod:'Cash',status:'approved'}},
     {$group:{_id:null,amount:{$sum:'$amountMinor'}}}]).session(tx);
    const computed=BigInt(String(aggregation[0]?.movement||'0'))-BigInt(String(expenseAggregation[0]?.amount||'0'));
+   let fund=null;
    if(result.treasuryAccountId){
-    const fund=await require('../treasury/models').models(conn).account.findOne({_id:result.treasuryAccountId,branchId:result.branchId,operatorId:result.operatorId,currency:result.currency}).session(tx).lean();
+    fund=await require('../treasury/models').models(conn).account.findOne({_id:result.treasuryAccountId,tenantId:tenant._id,kind:'cash',branchId:result.branchId,operatorId:result.operatorId,currency:result.currency}).session(tx).lean();
     if(!fund||minor(fund.bookBalanceMinor)!==minor(result.openingMinor)+minor(result.provisionalMovementMinor))throw fail('Cash drawer and treasury book do not reconcile',409);
    }else if(computed!==minor(result.provisionalMovementMinor))throw fail('Cash shift movement does not reconcile with original records',409);
    const expected=minor(result.openingMinor)+minor(result.provisionalMovementMinor);
@@ -244,27 +260,30 @@ async function submit(conn,tenant,actor,shiftId,input={},options={}){
    if(useBookCount&&input.physicalCountConfirmed!=='on')
     throw fail('Count physical closing cash and confirm it matches the book amount before submitting',400);
    if(useBookCount)verifyBookCount(input,expected);
-   const declared=useBookCount?expected:ownerDirect?
+   const declared=useBookCount?expected:ownerDirect||staffDirect?
     funds.major(input.countedCash,result.currency):BigInt(mobile.toMinor(input.countedCash,result.currency,true));
    if(expected<0n)throw fail('Invalid estimated cash balance',409);
    const variance=declared-expected, reason=note(input.note||'',variance!==0n);
    if(ownerDirect&&variance!==0n&&!result.treasuryAccountId)
     throw fail('Link the shift to its cash account before recording a cash difference.',409);
+   const matched=staffDirect&&variance===0n&&(!fund||(fund.status==='active'&&fund.reconciliationState==='matched'&&fund.openingApprovedAt));
+   const closesNow=ownerDirect||matched;
+   if(matched&&fund)await funds.assertBookIntegrity(conn,tx,fund);
    let treasuryObservationId=null;
-   if(result.treasuryAccountId){
-    const authorization=ownerAuthorization||await funds.access(conn,tenant,actor,{permission:'treasury.observe',session:tx,fence:true});
+   if(result.treasuryAccountId&&!matched){
+    const authorization=ownerAuthorization||staffAuthorization||await funds.access(conn,tenant,actor,{permission:'treasury.observe',session:tx,fence:true});
     const observed=await funds.requestObservationInSession(conn,tx,authorization,result.treasuryAccountId,{kind:'checkpoint',actualBalance:countAmount(declared,result.currency),observedAt:new Date().toISOString(),evidenceType:'cash_count',evidenceReference:`CASH-SHIFT:${result._id}:${(result.closeHistory||[]).length+1}`,note:reason||'Physical cash counted at closing.',idempotencyKey:randomUUID()});
     treasuryObservationId=observed.observation._id;
     if(ownerDirect)await confirmOwnerCount(conn,tx,authorization,treasuryObservationId,reason||'Owner counted and confirmed closing cash.');
    }
    result=await cashSessionModel(conn).findOneAndUpdate({_id:result._id,status:result.status},{$set:{
     declaredClosingMinor:decimal(declared),expectedClosingMinor:decimal(expected),varianceMinor:decimal(variance),submittedAt:new Date(),treasuryObservationId,
-    ...(ownerDirect?{status:'approved',reviewedBy:id(actor.id),reviewedAt:new Date(),reviewNote:reason||'Owner confirmed closing cash.'}:{reviewedBy:null,reviewedAt:null,reviewNote:null})},
-    ...(ownerDirect?{$unset:{activeKey:''}}:{}),$push:{closeHistory:{at:new Date(),actorId:id(actor.id),
+    ...(closesNow?{status:'approved',reviewedBy:id(actor.id),reviewedAt:new Date(),reviewNote:reason||(ownerDirect?'Owner confirmed closing cash.':'Operator counted and confirmed the matching closing cash.')}:{reviewedBy:null,reviewedAt:null,reviewNote:null})},
+    ...(closesNow?{$unset:{activeKey:''}}:{}),$push:{closeHistory:{at:new Date(),actorId:id(actor.id),
     declaredMinor:decimal(declared),expectedMinor:decimal(expected),varianceMinor:decimal(variance),note:reason||'Cash counted'}}},
     {new:true,session:tx});
-   await auditEventModel(conn).create([{action:ownerDirect?'mobile_money.shift.approved':'mobile_money.shift.submitted',actorId:id(actor.id),targetId:result._id,
-    metadata:{branchId:String(result.branchId),currency:result.currency,varianceMinor:String(variance),ownerConfirmed:ownerDirect}}],{session:tx});
+   await auditEventModel(conn).create([{action:closesNow?'mobile_money.shift.approved':'mobile_money.shift.submitted',actorId:id(actor.id),targetId:result._id,
+    metadata:{branchId:String(result.branchId),currency:result.currency,varianceMinor:String(variance),ownerConfirmed:ownerDirect,matchingCountConfirmed:matched}}],{session:tx});
  });return result;
  }finally{await tx.endSession();}
 }
@@ -287,6 +306,8 @@ async function decide(conn,tenant,actor,shiftId,input={},options={}){
   // A Branch Manager may reconcile exact matches, but only a Tenant Owner or
   // Reconciliation Officer may accept a discrepancy. The transaction will
   // roll back when this authorization fails.
+  if(options.directMatched===true&&input.decision==='approve'&&minor(result.varianceMinor)!==0n&&!ownerDirect)
+   throw fail('Only the tenant owner can reconcile a closing cash difference',403);
   if(!ownerDirect&&input.decision==='approve'&&minor(result.varianceMinor)!==0n&&
      (actor.role==='Branch Manager'||String(result.operatorId)===String(actor.id)))
    throw fail('Cash variance approvals require a Tenant Owner or Reconciliation Officer',403);

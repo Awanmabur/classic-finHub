@@ -1,0 +1,17 @@
+<section class="card" aria-labelledby="staffPostedProfit">
+  <div class="cardHead">
+    <b id="staffPostedProfit">Posted profit and loss</b>
+    <span><%= filters.from===filters.to?filters.from:filters.from+' – '+filters.to %></span>
+  </div>
+  <div class="cardBody workspaceStack">
+    <% if(report.unavailable){ %>
+      <p role="status">Posted profit and loss is temporarily unavailable. Refresh to try again.</p>
+    <% } else if(report.byCurrency.length){ %>
+      <%- include('_summary-table',{data:report,rows:report.byCurrency,moduleRows:false,compact:true,earningsOnly:true,label:'Posted profit and loss by currency'}) %>
+      <%- include('_summary-table',{data:report,rows:report.byModule,moduleRows:true,compact:true,earningsOnly:true,label:'Posted profit and loss by module and currency'}) %>
+      <p class="tiny generalReportNote">Amounts include posted income and expenses for your assigned modules.</p>
+    <% } else { %>
+      <p>No income or expenses were posted for your assigned modules in this period.</p>
+    <% } %>
+  </div>
+</section>

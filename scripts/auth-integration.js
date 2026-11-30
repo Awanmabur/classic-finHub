@@ -219,10 +219,10 @@ async function main() {
     const serverTxId=require('../src/tenant/services/mobileMoney.service').manualReference(recordFields.idempotencyKey);
     const post=(route,cookie,token,fields)=>fetch(`${base}${route}`,{method:'POST',redirect:'manual',
       headers:{cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({_csrf:token,...fields}).toString()});
-    // Physical cash recording requires an independently verified opening count.
-    // Exercise the real HTTP workflow instead of bypassing the cash controls in a fixture.
+    // Physical cash recording requires the assigned drawer and its matching opening count.
     const beforeOpening=await post('/tenant/mobile-money/cash-in',operator.cookie,csrf(moneyHtml),recordFields);
-    assert.equal(beforeOpening.status,409,'recording without an open cash shift must fail');assert.match(await beforeOpening.text(),/Open and independently verify the assigned operator cash drawer/);
+    assert.equal(beforeOpening.status,409,'recording without an open cash shift must fail');
+    assert.match(await beforeOpening.text(),/Open the assigned cash drawer in Cash Day/);
     assert.equal(await require('../src/tenant/models').mobileTransactionModel(tenantDb).countDocuments({networkReference:serverTxId}),0);
     const cashDay=await fetch(base+'/tenant/cash/shifts',{headers:{cookie:operator.cookie}});
     assert.equal(cashDay.status,200);
@@ -231,15 +231,10 @@ async function main() {
     assert.doesNotMatch(cashDayHtml,/name="openingCash"/);
     const opened=await post('/tenant/day/open',operator.cookie,csrf(cashDayHtml),{currency:'UGX',openingFromBook:'on',physicalCountConfirmed:'on'});
     assert.equal(opened.status,303);
-    const shift=await require('../src/tenant/models').cashSessionModel(tenantDb).findOne({operatorId:owners.find(o=>o.suffix==='operator').account._id,status:'pending_open'}).lean();
-    assert(shift,'opening must await independent verification');
-    const beforeVerification=await post('/tenant/mobile-money/cash-in',operator.cookie,csrf(moneyHtml),recordFields);
-    assert.equal(beforeVerification.status,409,'an unverified opening must not allow recording');assert.match(await beforeVerification.text(),/Open and independently verify the assigned operator cash drawer/);
-    const ownerShifts=await fetch(`${base}/tenant/mobile-money/shifts`,{headers:{cookie:ownerFull.cookie}});
-    assert.equal(ownerShifts.status,200);
-    const approved=await post(`/tenant/mobile-money/shifts/${shift._id}/verify-opening`,ownerFull.cookie,csrf(await ownerShifts.text()),
-      {decision:'approve',note:'Independent opening count checked by owner'});
-    assert.equal(approved.status,303);
+    const drawerOperator=owners.find(o=>o.suffix==='operator').account._id;
+    const shift=await require('../src/tenant/models').cashSessionModel(tenantDb).findOne({operatorId:drawerOperator,status:'open'}).lean();
+    assert(shift,'a matching assigned operator count opens Cash Day directly');
+    assert.equal(String(shift.openingVerifiedBy),String(drawerOperator));
     const record=await post('/tenant/mobile-money/cash-in',operator.cookie,csrf(moneyHtml),recordFields);
     assert.equal(record.status,303);
     const created=await require('../src/tenant/models').mobileTransactionModel(tenantDb).findOne({idempotencyKey:recordFields.idempotencyKey}).lean();

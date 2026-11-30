@@ -58,7 +58,7 @@ async function request(conn, tenant, actor, accountId, input = {}) {
   const submit = () => session.withTransaction(async () => {
     const current = await operatingContext(conn, tenant, actor, session);
     const ownerPosts = current.actor.role === 'Tenant Owner';
-    if (ownerPosts && input.confirmActualMoney !== 'yes') {
+    if (input.confirmActualMoney !== 'yes') {
       throw fail('Confirm that the actual money and supporting evidence have been checked');
     }
     const account = await accountModel(conn).findOne({ _id: customerAccountId, branchId: current.branch._id }).session(session).lean();
@@ -92,10 +92,14 @@ async function request(conn, tenant, actor, accountId, input = {}) {
     const result = await funded.request(conn, current.tenant, current.actor, 'banking', order._id, {
       cashAccountId, idempotencyKey, evidenceReference: input.evidenceReference, note: input.note
     }, { session });
-    if (!ownerPosts || result.execution.status !== 'pending_review') return result;
-    return funded.resolveByOwner(conn, current.tenant, current.actor, result.execution._id, {
-      decision: 'approve', confirmActualMoney: input.confirmActualMoney, note: input.note
-    }, { session });
+    if (result.execution.status !== 'pending_review') return result;
+    if (ownerPosts) {
+      return funded.resolveByOwner(conn, current.tenant, current.actor, result.execution._id, {
+        decision: 'approve', confirmActualMoney: input.confirmActualMoney, note: input.note
+      }, { session });
+    }
+    return funded.finalizeCashier(conn, current.tenant, current.actor, result.execution._id,
+      { confirmFinalMovement: input.confirmActualMoney }, { session, customerDeposit: true });
   });
   try {
     try {

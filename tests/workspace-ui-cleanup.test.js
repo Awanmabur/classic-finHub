@@ -56,9 +56,9 @@ test('the Mobile Money workspace links directly to setup and cash day without a 
  const mobile=read('src/views/tenant/mobile-money/index.ejs');
  const treasury=read('src/views/tenant/treasury/index.ejs');
  const dashboard=read('src/views/tenant/dashboard/index.ejs');
- for(const link of ['/tenant/treasury#account-setup','/tenant/treasury/review','/tenant/cash/shifts'])assert(mobile.includes(link),link);
+ for(const link of ['/tenant/treasury#account-setup','/tenant/cash/shifts'])assert(mobile.includes(link),link);
  assert.match(mobile,/data-mobile-onboarding/);
- assert.doesNotMatch(mobile,/\/tenant\/mobile-money\/onboarding/);
+ assert.doesNotMatch(mobile,/\/tenant\/(?:mobile-money\/onboarding|treasury\/review)/);
  assert.match(treasury,/id="account-setup"/);
  assert.match(treasury,/id="treasury-accounts"/);
  assert.match(dashboard,/data-dashboard-stat-currency/);

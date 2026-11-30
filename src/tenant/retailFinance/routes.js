@@ -41,7 +41,7 @@ module.exports=function retailRoutes({renderTenant}){
     canCreate&&req.operationBranch?customerModel(req.tenantDb).find({branchId:req.operationBranch._id,status:'active'})
       .select('_id reference name').sort({name:1}).limit(250).lean():Promise.resolve([])
    ]);
-   renderTenant(req,res,'loans/index','Loan Management','Borrower applications, independent review, funded disbursement and repayments.',{
+   renderTenant(req,res,'loans/index','Loan Management','Borrower applications, funded disbursement and repayments.',{
     ...result,funds,customers,canManage:hasPermission(req.user,'loans.manage'),
     canCreate,format:shortFormat,uuid:crypto.randomUUID(),borrowerUuid:crypto.randomUUID(),
     branch:req.operationBranch,activeCurrency:req.operationBranch?branchCurrency(req.operationBranch):null,
@@ -87,17 +87,18 @@ module.exports=function retailRoutes({renderTenant}){
  }catch(e){next(e);}});
  router.post('/loans/applications',requirePermission('loans.create'),throttle,async(req,res,next)=>{try{
   const {loan,duplicate}=await loans.apply(req.tenantDb,req.tenant,req.user,req.body);
-  flash(req,'good',duplicate?'Loan application already recorded. No duplicate created.':'Loan application submitted for independent review. No funds have been disbursed.');
+  flash(req,'good',duplicate?'Loan application already recorded.':'Loan application saved. Record the disbursement when funds are handed over.');
   followRecord(req,loan);
   res.redirect(303,'/tenant/loans/'+loan._id);
  }catch(e){next(e);}});
  router.get('/loans/:id',async(req,res,next)=>{try{
   const result=await loans.detail(req.tenantDb,req.tenant,req.user,req.params.id);
   const funds=await fundsFor(req,'loans');
-  renderTenant(req,res,'loans/detail','Loan '+result.loan.applicationRef,'Approved funds, outstanding balance and repayment evidence.',{
+  renderTenant(req,res,'loans/detail','Loan '+result.loan.applicationRef,'Disbursed funds, outstanding balance and repayment evidence.',{
    ...result,funds,uuid:crypto.randomUUID(),format:shortFormat,
-   canReview:hasPermission(req.user,'loans.review')&&String(result.loan.requestedBy)!==String(req.user.id)&&result.loan.status==='requested',
-   canDisburse:hasPermission(req.user,'loans.disburse')&&result.loan.status==='approved',
+   canDecline:hasPermission(req.user,'loans.review')&&['Tenant Owner','Branch Manager'].includes(req.user.role)&&result.loan.status==='requested',
+   canDisburse:hasPermission(req.user,'loans.disburse')&&['requested','approved'].includes(result.loan.status)&&
+    String(req.operationBranch?._id)===String(result.loan.branchId),
    canRepay:hasPermission(req.user,'loans.repay')&&result.loan.status==='active',
    canCorrect:hasPermission(req.user,'loans.review')&&['Tenant Owner','Branch Manager'].includes(req.user.role),
    formatDate:value=>localDate(req,value)
@@ -167,7 +168,7 @@ module.exports=function retailRoutes({renderTenant}){
  }catch(e){next(e);}});
  router.post('/airtime/:id/reverse',requirePermission('airtime.review'),throttle,async(req,res,next)=>{try{
   const correction=await airtime.reverseRecorded(req.tenantDb,req.tenant,req.user,req.params.id,req.body);
-  flash(req,'good','Airtime reversal recorded from reviewer-confirmed refund evidence; inventory and funds books were adjusted and the original record retained.');
+  flash(req,'good','Airtime reversal recorded. Inventory and funds books were adjusted from the confirmed refund.');
   followRecord(req,correction);
   res.redirect(303,'/tenant/airtime');
  }catch(e){next(e);}});

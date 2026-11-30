@@ -8,7 +8,7 @@
   <% } else { %>
     <label class="field">Review note (12–400 characters)<textarea class="control" name="note" required minlength="12" maxlength="400" rows="2"></textarea></label>
   <% } %>
-  <% if(!canApprove){ %><p class="tiny">A discrepancy needs a different authorized supervisor.</p><% } %>
+  <% if(!canApprove){ %><p class="tiny">A tenant owner can reconcile this difference.</p><% } %>
   <div class="rowBtns">
     <% if(canApprove){ %><button class="btn btnPrimary" type="submit" name="decision" value="approve"><%= ownerDirect ? (isOpening ? 'Open day' : 'Reconcile and close day') : (isOpening ? 'Verify and open' : 'Approve and close') %></button><% } %>
     <% if(!ownerDirect){ %><button class="btn" type="submit" name="decision" value="<%= isOpening ? 'reject' : 'dispute' %>"><%= isOpening ? 'Reject opening count' : 'Return to operator' %></button><% } %>

@@ -91,6 +91,12 @@ async function verifyOwnerEarnings(conn,branchId,actorId) {
   ]);
   const allBranches=await earnings(conn,tenant,{},dateRange);
   assert.equal(allBranches.byCurrency.find(row=>row.currency==='UGX').expenseMinor,'105');
+  const scoped=await earnings(conn,tenant,{branchId},dateRange,{sourceModules:['money_transfer']});
+  assert.deepEqual(scoped.byModule,[row('money_transfer','UGX','-12','0','-12'),row('money_transfer','USD','50','0','50')]);
+  assert.deepEqual(scoped.byCurrency,[
+    {currency:'UGX',incomeMinor:'-12',expenseMinor:'0',netMinor:'-12'},
+    {currency:'USD',incomeMinor:'50',expenseMinor:'0',netMinor:'50'}
+  ]);
   assert.deepEqual(await earnings(conn,tenant,{branchId:id()},dateRange),{byModule:[],byCurrency:[]});
 }
 

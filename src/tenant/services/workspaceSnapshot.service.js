@@ -3,15 +3,20 @@ const {notificationMessageModel}=require('../models');
 const {hasModuleForUser,hasPermission}=require('./moduleAccess.service');
 const {formatMoneyMinor}=require('./mobileMoney.service');
 const volumeService=require('./dashboardVolumes.service');
+const receipts=require('./receiptPrint.service');
 function recentRow(route,row){
- if(route==='mobile-money')return {kind:'mobile_money',label:`${row.operation==='cash_in'?'Deposit':'Withdrawal'} • ${row.customer}`,
+ if(route==='mobile-money'){
+  const posted=receipts.postedMobile(row);
+  return {kind:'mobile_money',label:`${row.operation==='cash_in'?'Deposit':'Withdrawal'} • ${row.customer}`,
   subtitle:`${row.networkReference} • ${row.customerPhone||row.network}`,amountLabel:formatMoneyMinor(row.amountMinor,row.currency),
-  href:`/tenant/mobile-money/${row._id}/acknowledgement`,createdAt:row.createdAt,status:(row.status||'pending_verification').replaceAll('_',' '),acknowledgement:true};
+  href:`/tenant/mobile-money/${row._id}${posted?'/acknowledgement':''}`,createdAt:row.createdAt,status:(row.status||'pending_verification').replaceAll('_',' '),acknowledgement:posted};
+ }
  const forex=route==='forex',amount=forex?row.sourceMinor:row.amountMinor,currency=forex?row.fromCurrency:row.currency;
  const label=forex?`${row.operation==='sell'?'Sell forex':row.operation==='buy'?'Buy forex':'Forex quote'} • ${row.customerLabel}`:
   route==='banking'?`${row.kind.replaceAll('_request','').replaceAll('_',' ')} • ${row.source.customerName}`:`Money transfer • ${row.beneficiary.name}`;
+ const posted=route==='money-transfer'&&Boolean(receipts.transferStage(row));
  return {kind:route,label,subtitle:row.reference||'',amountLabel:amount!=null&&currency?formatMoneyMinor(amount,currency):'',
-  href:`/tenant/${route}/${row._id}${route==='money-transfer'?'/acknowledgement':''}`,createdAt:row.createdAt,status:String(row.status||'').replaceAll('_',' '),acknowledgement:route==='money-transfer'};
+  href:`/tenant/${route}/${row._id}${posted?'/acknowledgement':''}`,createdAt:row.createdAt,status:String(row.status||'').replaceAll('_',' '),acknowledgement:posted};
 }
 function activity(data){
  const recentActivity=[];

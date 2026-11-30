@@ -17,18 +17,17 @@ async function loanPayment(conn,tenant,actor,loanId,paymentId){
  const id=F.oid(paymentId,'payment');
  const {payment,correction}=loanModels(conn);
  const found=await payment.findOne({_id:id,loanId:loan._id,tenantId:tenant._id,branchId:loan.branchId}).lean();
- if(!found)throw F.fail('Repayment receipt not found',404);
+ if(!found?.batchId)throw F.fail('Repayment receipt not found',404);
  const reversed=Boolean(await correction.exists({paymentId:found._id,tenantId:tenant._id,loanId:loan._id}));
  const branch=await location(conn,loan.branchId);
  return {documentType:'Loan repayment receipt',reference:found.reference,
   recordedAt:businessTime.format(found.createdAt,branch.zone),timeZone:branch.zone,
   branch:branch.name,customer:customer?.name||'Recorded borrower',
-  status:reversed?'Reversed in internal books':'Recorded in internal funds books',
+  status:reversed?'Reversed':'Posted to financial books',
   reversed,currency:found.currency,
   lines:[['Amount received',money(found.amountMinor,found.currency)],
    ['Principal allocated',money(found.principalMinor,found.currency)],
    ['Interest allocated',money(found.interestMinor,found.currency)]],
-  warning:'Repayment amounts and original evidence are taken from the immutable loan transaction. Corrections remain visible. External bank or mobile network settlement is not verified by this document.',
   returnUrl:'/tenant/loans/'+encodeURIComponent(String(loan._id))};
 }
 async function airtimeSale(conn,tenant,actor,recordId){
@@ -36,19 +35,18 @@ async function airtimeSale(conn,tenant,actor,recordId){
  const id=F.oid(recordId,'airtime sale');
  const {record,correction}=airtimeModels(conn);
  const found=await record.findOne({_id:id,tenantId:current.tenant._id,type:'sale',...F.scope(current.actor)}).lean();
- if(!found)throw F.fail('Airtime sale receipt not found',404);
+ if(!found?.batchId)throw F.fail('Airtime sale receipt not found',404);
  const reversed=Boolean(await correction.exists({tenantId:current.tenant._id,recordId:found._id}));
  const branch=await location(conn,found.branchId);
- return {documentType:'Airtime sale acknowledgement',reference:found.reference,
+ return {documentType:'Airtime sale receipt',reference:found.reference,
   recordedAt:businessTime.format(found.createdAt,branch.zone),timeZone:branch.zone,
   branch:branch.name,customer:found.phone||'Recipient not recorded',
-  status:reversed?'Reversed in internal books':'Operator-confirmed delivery recorded internally',
+  status:reversed?'Reversed':'Sale and operator-confirmed delivery recorded',
   reversed,currency:found.currency,
   lines:[['Airtime network',found.network],
    ['Airtime value',money(found.denominationMinor,found.currency)],
    ['Sale amount',money(found.retailMinor,found.currency)],
-   ['Operator-entered provider reference (unverified)',found.reference]],
-  warning:'This is an internal record of an operator-confirmed airtime sale, not proof of a successful telecom top-up or provider settlement. Confirm delivery with the network.',
+   ['Operator-entered provider reference',found.reference]],
   returnUrl:'/tenant/airtime'};
 }
 module.exports={loanPayment,airtimeSale};

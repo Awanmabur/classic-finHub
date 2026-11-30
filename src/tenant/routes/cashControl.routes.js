@@ -23,8 +23,7 @@ function cashDayError(req,res,next,error){
 }
 const isOwnShift=(user,shift)=>String(shift.operatorId)===String(user.id);
 function canApproveClosing(user,shift){
- return user.role==='Tenant Owner'||(user.role==='Reconciliation Officer'&&!isOwnShift(user,shift))||
-  shift.varianceMinor==null||String(shift.varianceMinor)==='0';
+ return user.role==='Tenant Owner'||shift.varianceMinor==null||String(shift.varianceMinor)==='0';
 }
 async function openingDrawer(req,branch,currency,owner){
  try{
@@ -56,7 +55,7 @@ async function cashDayData(req){
   canReview?Shift.find({
    ...cash.visibleScope(req.user),
    ...(reviewPolicy.canSelfReviewRoutine(req.user,req.user.branchId)?{}:{operatorId:{$ne:req.user.id}}),
-   status:{$in:['pending_open','submitted']}
+   ...(owner?{status:{$in:['pending_open','submitted']}}:{$or:[{status:'pending_open'},{status:'submitted',varianceMinor:{$in:[null,'0']}}]})
   }).select('branchId operatorId currency status openingMinor declaredClosingMinor expectedClosingMinor varianceMinor')
    .sort({createdAt:1,_id:1}).limit(40).lean():[],
   showDrawer?openingDrawer(req,branch,selectedCurrency,owner):{}
@@ -81,13 +80,13 @@ module.exports=({renderTenant})=>{
  const guard=(req,res,next)=>{try{cash.allowed(req.tenant,req.user);next();}catch(error){next(error);}};
  router.get('/cash/shifts',guard,async(req,res,next)=>{
   try{
-   renderTenant(req,res,'workflow/cash-day','Cash day','Open, count and close your cash drawer.',await cashDayData(req));
+   renderTenant(req,res,'workflow/cash-day','Cash day','Count physical cash to open and close your drawer. Check wallet balances in Money accounts.',await cashDayData(req));
   }catch(error){next(error);}
  });
  router.post('/day/open',guard,throttle,async(req,res,next)=>{
   try{
-   const shift=await cash.open(req.tenantDb,req.tenant,req.user,req.body,{ownerDirect:true});
-   flash(req,'good',shift.status==='open'?'Day open. Your cash drawer is ready for transactions.':'Opening count sent for review.');
+   const shift=await cash.open(req.tenantDb,req.tenant,req.user,req.body,{ownerDirect:true,directMatched:true});
+   flash(req,'good','Day open. Your cash drawer is ready for transactions.');
    branchView.followRecord(req,shift);
    res.redirect(303,cashDayUrl(shift.currency));
   }catch(error){cashDayError(req,res,next,error);}
@@ -99,15 +98,15 @@ module.exports=({renderTenant})=>{
   renderTenant(req,res,'mobile-money/shift-detail','Cash count details','Counted cash and the funds book.',{shift,
    cashDayHref:cashDayUrl(shift.currency),ownerDirect:req.user.role==='Tenant Owner',
    canSubmit:cash.opener(req.user)&&own&&['open','disputed'].includes(shift.status),
-   canReview:canReview&&shift.status==='submitted',
+   canReview:canReview&&shift.status==='submitted'&&canApproveClosing(req.user,shift),
    canReviewOpening:canReview&&shift.status==='pending_open',
    canApprove:canApproveClosing(req.user,shift)});
  }catch(error){next(error);}});
- for(const [action,method,verb] of [['verify-opening','decideOpening','Opening count reviewed.'],['submit','submit','Closing count submitted for review.'],['decide','decide','Cash reconciliation decision recorded.']])router.post(`/cash/shifts/:id/${action}`,guard,throttle,async(req,res,next)=>{
+ for(const [action,method,verb] of [['verify-opening','decideOpening','Opening count confirmed.'],['submit','submit','Closing count saved for owner reconciliation.'],['decide','decide','Cash reconciliation decision recorded.']])router.post(`/cash/shifts/:id/${action}`,guard,throttle,async(req,res,next)=>{
   try{
-   const shift=await cash[method](req.tenantDb,req.tenant,req.user,req.params.id,req.body,{ownerDirect:true});
+   const shift=await cash[method](req.tenantDb,req.tenant,req.user,req.params.id,req.body,{ownerDirect:true,directMatched:true});
    const owner=req.user.role==='Tenant Owner';
-   flash(req,'good',owner&&shift.status==='approved'?'Day closed. Cash count reconciled.':owner&&shift.status==='open'?'Day open. Your cash drawer is ready.':verb);
+   flash(req,'good',shift.status==='approved'?'Day closed. Cash count reconciled.':shift.status==='open'?'Day open. Your cash drawer is ready.':verb);
    branchView.followRecord(req,shift);
    res.redirect(303,owner||req.body.returnToDay==='1'?cashDayUrl(shift.currency):`/tenant/cash/shifts/${req.params.id}`);
   }catch(error){cashDayError(req,res,next,error);}

@@ -587,10 +587,19 @@ body[data-workspace="tenant"] .topbar .headerSearch{
  body[data-workspace="tenant"] .topbar>.title h2{font-size:19px}
 }
 
-/* The drawer close control is inside the opened menu, at the right end. */
+/* Keep the mobile drawer inside the visible viewport and scroll its navigation. */
 .sidePanelClose{display:none!important}
 @media(max-width:1120px){
- #sidePanel{position:fixed}
+ #sidePanel{
+  --drawer-top:max(12px,env(safe-area-inset-top,0px));
+  --drawer-bottom:max(12px,env(safe-area-inset-bottom,0px));
+  position:fixed;top:var(--drawer-top);
+  height:calc(100vh - var(--drawer-top) - var(--drawer-bottom));
+  height:calc(100dvh - var(--drawer-top) - var(--drawer-bottom));
+ }
+ #sidePanel>:is(.brand,.sideFoot){flex:0 0 auto}
+ #sidePanel>.nav{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior-y:contain}
+ #sidePanel .sideFoot .accountActions .btn{min-height:44px}
  #sidePanel .sidePanelClose{display:inline-flex!important;position:absolute;right:12px;top:12px;z-index:3;min-width:40px;width:40px;height:40px;min-height:40px;padding:0;align-items:center;justify-content:center;background:var(--card);border:1px solid var(--border);border-radius:12px;color:var(--text)}
  #sidePanel .sidePanelClose:focus-visible{outline:2px solid var(--primary);outline-offset:3px}
  #sidePanel>.brand{padding-right:62px;min-height:67px}

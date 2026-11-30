@@ -3,7 +3,7 @@
   const cashLabel = (value, currency) => data.format(value,currency).replace(/^KES /,'KSH ');
   const labels = {
     pending_open: isOwnerPage ? 'Opening count ready to confirm' : 'Opening count awaiting review',
-    open: 'Open', submitted: isOwnerPage ? 'Closing count ready to reconcile' : 'Closing count awaiting review',
+    open: 'Open', submitted: isOwnerPage ? 'Closing count ready to reconcile' : 'Closing count needs reconciliation',
     disputed: 'Closing count needs correction', approved: 'Closed', opening_rejected: 'Opening count rejected'
   };
   const currentBranch = typeof operationBranch === 'undefined' ? null : operationBranch;
@@ -37,10 +37,10 @@
             <input type="hidden" name="currency" value="<%= selected %>">
             <input type="hidden" name="openingFromBook" value="on">
             <input type="hidden" name="countedBookMinor" value="<%= data.openingBook.bookBalanceMinor %>">
-            <label class="field"><input type="checkbox" name="physicalCountConfirmed" value="on" required> I counted the cash and it matches.</label>
-            <div class="rowBtns"><button class="btn btnPrimary" type="submit"><%= isOwnerPage?'Open day':'Send opening count' %></button></div>
+            <label class="cashCountConfirmation"><input type="checkbox" name="physicalCountConfirmed" value="on" required><span>I counted the cash and it matches.</span></label>
+            <div class="rowBtns"><button class="btn btnPrimary" type="submit">Open day</button></div>
           </form>
-          <% } %>
+          <% }else{ %><p class="tiny">If the count differs, ask your tenant owner to reconcile the cash drawer.</p><% } %>
           <% if(isOwnerPage){ %>
             <details class="logicNote" <%- data.openingBook.reconciliationState==='matched'?'':'open' %>>
               <summary>Counted a different amount?</summary>
@@ -68,11 +68,10 @@
     </section>
   <% } %>
 
-  <% if(data.canReview && (!isOwnerPage||data.reviewQueue.length)){ %>
+  <% if(data.canReview && data.reviewQueue.length){ %>
     <section class="card">
-      <div class="cardHead"><b><%= isOwnerPage?'Pending cash counts':'Counts to review' %></b></div>
+      <div class="cardHead"><b>Cash counts needing attention</b></div>
       <div class="cardBody workspaceStack">
-        <% if(!data.reviewQueue.length){ %><p>No cash counts are waiting for your review.</p><% } %>
         <% data.reviewQueue.forEach(shift => {
           const isOpening = shift.status === 'pending_open';
         %>

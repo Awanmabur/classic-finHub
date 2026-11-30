@@ -10,13 +10,6 @@
    <p class="tiny">Loan purpose: <%= data.loan.reason %>. Initial principal: <%= data.format(data.loan.principalMinor,data.loan.currency) %>. Fixed contractual interest: <%= data.format(data.loan.interestMinor,data.loan.currency) %>. No penalty or additional fees are generated.</p>
   </div>
  </section>
- <% if(data.canReview){ %><section class="card" style="margin-top:14px"><div class="cardHead"><b>Independent loan decision</b></div><div class="cardBody">
-  <form method="post" action="/tenant/loans/<%= data.loan._id %>/review" class="retailForm">
-   <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-   <label class="field retailWide">Decision reason<textarea class="control" name="reason" rows="2" minlength="8" maxlength="400" required></textarea></label>
-   <div class="retailWide rowBtns"><button class="btn btnPrimary" type="submit" name="decision" value="approve">Approve</button><button class="btn btnDanger" type="submit" name="decision" value="decline">Decline</button></div>
-  </form>
- </div></section><% } %>
  <% if(data.canDisburse){ %><section class="card" style="margin-top:14px"><div class="cardHead"><b>Record verified disbursement</b></div><div class="cardBody">
  <p class="tiny">Money is deducted only after final submission against a real authorized funds account. This does not initiate an external provider payment.</p>
  <form method="post" action="/tenant/loans/<%= data.loan._id %>/disburse" class="retailForm">
@@ -25,6 +18,13 @@
   <label class="field">Verified disbursement evidence reference<input class="control" name="reference" minlength="6" maxlength="120" required></label>
   <div class="retailWide"><button class="btn btnPrimary" type="submit">Confirm disbursement and deduct funds</button></div>
  </form></div></section><% } %>
+ <% if(data.canDecline){ %><details class="card" style="margin-top:14px"><summary class="cardHead">Decline this application</summary><div class="cardBody">
+  <form method="post" action="/tenant/loans/<%= data.loan._id %>/review" class="retailForm">
+   <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+   <label class="field retailWide">Reason for declining<textarea class="control" name="reason" rows="2" minlength="8" maxlength="400" required></textarea></label>
+   <div class="retailWide"><button class="btn btnDanger" type="submit" name="decision" value="decline">Decline application</button></div>
+  </form>
+ </div></details><% } %>
  <% if(data.canRepay){ %><section class="card" style="margin-top:14px"><div class="cardHead"><b>Record received loan repayment</b></div><div class="cardBody">
  <p class="tiny">Only record money actually received. Partial repayments are permitted. Interest is collected first and reported separately from recovered principal.</p>
  <form method="post" action="/tenant/loans/<%= data.loan._id %>/repay" class="retailForm">
@@ -41,7 +41,7 @@
   <% if(!data.payments.length){ %><tr><td colspan="6">No repayments recorded.</td></tr><% } %>
   <% data.payments.forEach(p=>{ %><tr><td><%= data.formatDate(p.createdAt) %></td><td><%= data.format(p.amountMinor,p.currency) %></td><td><%= data.format(p.principalMinor,p.currency) %></td><td><%= data.format(p.interestMinor,p.currency) %></td><td><%= p.reference %> <a class="btn" href="/tenant/loans/<%= data.loan._id %>/repayments/<%= p._id %>/receipt" aria-label="View and print repayment <%= p.reference %>">Receipt</a></td><td>
     <% if(reversedIds.has(String(p._id))){ %><span class="tag">Reversed · original retained</span>
-    <% }else if(data.canCorrect&&String(latestActive?._id)===String(p._id)&&String(p.createdBy)!==String(user.id)){ %>
+    <% }else if(data.canCorrect&&String(latestActive?._id)===String(p._id)&&(user.role==='Tenant Owner'||String(p.createdBy)!==String(user.id))){ %>
       <form method="post" action="/tenant/loans/<%= data.loan._id %>/repayments/<%= p._id %>/reverse" class="retailCorrection">
        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
        <input class="control" name="reference" required minlength="6" maxlength="120" placeholder="Verified refund reference" aria-label="Correction evidence">

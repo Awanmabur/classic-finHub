@@ -5,6 +5,7 @@ const {validateTariff,quote,NETWORKS,SCHEDULE_KINDS}=require('./networkTariffs')
 const treasury=require('../treasury/service');
 const businessTime=require('../../utils/businessTime');
 const {branchModel,auditEventModel}=require('../models');
+const {hasPermission}=require('../services/moduleAccess.service');
 const OID=/^[a-f0-9]{24}$/i;
 function fail(message,status=400){return Object.assign(new Error(message),{status});}
 function objectId(value){if(typeof value!=='string'||!OID.test(value))throw fail('Invalid tariff record');return new mongoose.Types.ObjectId(value);}
@@ -53,7 +54,7 @@ async function read(conn,tenant,actor){
  const rows=await model(conn).find(filter).sort({createdAt:-1}).limit(300).lean();
  return rows;
 }
-async function propose(conn,tenant,actor,input){
+async function propose(conn,tenant,actor,input,{ownerDirect=false,previousId=null}={}){
  const details=validateInput(input);
  await ensure(conn);
  const session=await conn.startSession();
@@ -62,6 +63,7 @@ async function propose(conn,tenant,actor,input){
   await session.withTransaction(async()=>{
    const auth=await treasury.access(conn,tenant,actor,{permission:'treasury.observe',sourceType:'mobile_money',session,fence:true});
    if(!['Tenant Owner','Mobile Money Operator'].includes(auth.actor.role))throw fail('Only authorized agent operators may propose rate sheets',403);
+   if(ownerDirect)requireOwnerActivation(auth);
    if(auth.actor.role==='Mobile Money Operator'&&String(details.branchId)!==String(auth.actor.branchId))throw fail('Rate sheets must belong to your assigned branch',403);
    if(details.branchId){
     const branch=await branchModel(conn).findOne({_id:details.branchId,status:'active'}).session(session).lean();
@@ -78,6 +80,8 @@ async function propose(conn,tenant,actor,input){
     if(!wallet)throw fail('Choose an active, independently reconciled wallet for this provider market and currency',409);
    }
    const scope={tenantId:auth.tenant._id,branchId:details.branchId,network:details.network,currency:details.currency,operation:details.operation,scheduleKind:details.scheduleKind};
+   if(previousId&&!await model(conn).exists({_id:previousId,...scope,status:'approved'}).session(session))
+    throw fail('The active sheet changed. Reload before saving its next version.',409);
    // A duplicate draft must be reviewed or retired, never silently overwritten.
    const pending=await model(conn).findOne({...scope,status:'draft'}).session(session).lean();
    if(pending)throw fail('A draft schedule exists for this network and branch. Review it before submitting another.',409);
@@ -85,11 +89,12 @@ async function propose(conn,tenant,actor,input){
    const {walletAccountId:marketWalletId,...storedDetails}=details;
    [output]=await model(conn).create([{...scope,...storedDetails,version:(last?.version||0)+1,status:'draft',createdBy:auth.actor.id}],{session});
    await auditEventModel(conn).create([{actorId:auth.actor.id,action:'mobile_money.tariff.proposed',targetId:output._id,metadata:{network:details.network,operation:details.operation,currency:details.currency,scheduleKind:details.scheduleKind,version:output.version,evidenceReference:details.evidenceReference,branchId:String(details.branchId||'')}}],{session});
+   if(ownerDirect)output=await activate(conn,session,auth,output,{ownerDirect:true});
   });
   return output;
  }catch(e){if(e.code===11000)throw fail('The schedule changed concurrently. Reload and try again.',409);throw e;}finally{await session.endSession();}
 }
-async function revise(conn,tenant,actor,id,input){
+async function revise(conn,tenant,actor,id,input,{ownerDirect=false}={}){
  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['bands','evidenceReference','revision','_csrf'].includes(k)))throw fail('Unrecognized tariff edit');
  const expected=Number(input.revision);
  if(!/^(?:0|[1-9][0-9]{0,8})$/.test(String(input.revision))||!Number.isSafeInteger(expected))throw fail('Invalid tariff revision. Reload the sheet.',409);
@@ -102,6 +107,7 @@ async function revise(conn,tenant,actor,id,input){
   await session.withTransaction(async()=>{
    const auth=await treasury.access(conn,tenant,actor,{permission:'treasury.observe',sourceType:'mobile_money',session,fence:true});
    if(!['Tenant Owner','Mobile Money Operator'].includes(auth.actor.role))throw fail('Only authorized agent operators may revise rate sheets',403);
+   if(ownerDirect)requireOwnerActivation(auth);
    const prior=await model(conn).findOne({_id:objectId(id),tenantId:auth.tenant._id,status:'draft',revision:expected}).session(session).lean();
    if(!prior)throw fail('Draft changed or was already approved. Reload the page.',409);
    if(auth.actor.role==='Mobile Money Operator'&&
@@ -113,13 +119,13 @@ async function revise(conn,tenant,actor,id,input){
    if(!output)throw fail('Draft changed while saving. Reload.',409);
    await auditEventModel(conn).create([{actorId:auth.actor.id,action:'mobile_money.tariff.revised',targetId:prior._id,
     metadata:{network:prior.network,operation:prior.operation,currency:prior.currency,scheduleKind:prior.scheduleKind,version:prior.version,revision:output.revision}}],{session});
+   if(ownerDirect)output=await activate(conn,session,auth,output,{ownerDirect:true});
   });
   return output;
  }finally{await session.endSession();}
 }
-// Editing an approved schedule creates the next draft version, never changes
-// the version already snapshotted on historical transactions.
-async function proposeRevision(conn,tenant,actor,id,input){
+// A revision always creates a new version, preserving existing snapshots.
+async function proposeRevision(conn,tenant,actor,id,input,{ownerDirect=false}={}){
  if(!input||typeof input!=='object'||Array.isArray(input)||
    Object.keys(input).some(key=>!['bands','evidenceReference','effectiveFrom','expiresAt','walletAccountId','_csrf'].includes(key)))
   throw fail('Unrecognized tariff revision');
@@ -135,9 +141,40 @@ async function proposeRevision(conn,tenant,actor,id,input){
   ...(input.walletAccountId?{walletAccountId:input.walletAccountId}:{}),
   effectiveFrom:input.effectiveFrom,expiresAt:input.expiresAt||'',
   bands:input.bands,evidenceReference:input.evidenceReference
- });
+ },{ownerDirect,previousId:previous._id});
 }
-async function decide(conn,tenant,actor,id,decision){
+function requireOwnerActivation(auth){
+ if(auth.actor.role!=='Tenant Owner'||!hasPermission(auth.actor,'treasury.review'))
+  throw fail('Only the tenant owner can activate a rate sheet directly',403);
+}
+async function activate(conn,session,auth,prior,{ownerDirect=false}={}){
+ const Model=model(conn),now=new Date();
+ validateTariff({network:prior.network,operation:prior.operation,currency:prior.currency,status:'draft',tiers:prior.tiers});
+ const branch=await branchModel(conn).findOne({_id:prior.branchId,status:'active'}).session(session).lean();
+ if(!branch||!require('../services/branchCurrency.service').supports(branch,prior.currency))
+  throw fail('An active branch that supports this currency is required for tariff activation',409);
+ const scope={tenantId:auth.tenant._id,branchId:prior.branchId,network:prior.network,operation:prior.operation,
+  currency:prior.currency,scheduleKind:prior.scheduleKind,status:'approved'};
+ const other=await Model.findOne({...scope,_id:{$ne:prior._id}}).session(session).lean();
+ if(other){
+  const currentDay=businessTime.localDay(now,businessTime.forBranch(branch));
+  if(prior.effectiveFrom.toISOString().slice(0,10)>currentDay)
+   throw fail('A replacement cannot take effect before its stated local effective date. Activate it on that date.',409);
+  const replaced=await Model.updateOne({_id:other._id,tenantId:auth.tenant._id,status:'approved',revision:other.revision},
+   {$set:{status:'retired',retiredAt:now,retiredBy:auth.actor.id},$inc:{revision:1}},{session});
+  if(replaced.modifiedCount!==1)throw fail('The existing rate sheet changed. Reload before activating.',409);
+  await auditEventModel(conn).create([{actorId:auth.actor.id,action:'mobile_money.tariff.superseded',targetId:other._id,
+   metadata:{replacedBy:String(prior._id),version:other.version,newVersion:prior.version}}],{session});
+ }
+ const activated=await Model.findOneAndUpdate({_id:prior._id,tenantId:auth.tenant._id,status:'draft',revision:prior.revision},
+  {$set:{status:'approved',approvedAt:now,approvedBy:auth.actor.id},$inc:{revision:1}},{session,new:true,runValidators:true}).lean();
+ if(!activated)throw fail('The tariff changed. Reload before activating.',409);
+ await auditEventModel(conn).create([{actorId:auth.actor.id,action:'mobile_money.tariff.approved',targetId:prior._id,
+  metadata:{network:prior.network,currency:prior.currency,operation:prior.operation,version:prior.version,
+   ...(ownerDirect?{ownerAuthorization:true}:{})}}],{session});
+ return activated;
+}
+async function decide(conn,tenant,actor,id,decision,{ownerDirect=false}={}){
  if(!['approve','retire'].includes(decision))throw fail('Choose a valid tariff decision');
  await ensure(conn);
  const session=await conn.startSession();
@@ -146,32 +183,21 @@ async function decide(conn,tenant,actor,id,decision){
   await session.withTransaction(async()=>{
    const auth=await treasury.access(conn,tenant,actor,{permission:'treasury.review',sourceType:'mobile_money',session,fence:true});
    if(!['Tenant Owner','Reconciliation Officer'].includes(auth.actor.role))throw fail('Independent tariff reviewer required',403);
+   if(ownerDirect)requireOwnerActivation(auth);
    const prior=await model(conn).findOne({_id:objectId(id),tenantId:auth.tenant._id}).session(session).lean();
    if(!prior)throw fail('Tariff not found',404);
    if(auth.actor.role!=='Tenant Owner'&&String(prior.branchId||'')!==String(auth.actor.branchId||''))throw fail('Reviewer belongs to a different branch',403);
-   if(String(prior.createdBy)===auth.actor.id && !(decision==='retire'&&prior.sourceKind==='published_reference'&&auth.actor.role==='Tenant Owner'))
+   if(String(prior.createdBy)===auth.actor.id&&!ownerDirect&&!(decision==='retire'&&prior.sourceKind==='published_reference'&&auth.actor.role==='Tenant Owner'))
     throw fail('The proposer cannot approve their own custom rates or retire their own reviewed sheet',403);
    if(decision==='approve'&&prior.status!=='draft'||decision==='retire'&&prior.status!=='approved')throw fail('Tariff already processed or wrong status',409);
    if(decision==='approve'){
-     validateTariff({network:prior.network,operation:prior.operation,currency:prior.currency,status:'draft',tiers:prior.tiers});
-     const other=await model(conn).findOne({_id:{$ne:prior._id},tenantId:auth.tenant._id,branchId:prior.branchId,network:prior.network,operation:prior.operation,currency:prior.currency,scheduleKind:prior.scheduleKind,status:'approved'}).session(session).lean();
-     if(other){
-       const branch=await branchModel(conn).findOne({_id:prior.branchId,status:'active'}).session(session).lean();
-       if(!branch)throw fail('Active branch required for tariff activation',409);
-       const currentDay=businessTime.localDay(new Date(),businessTime.forBranch(branch));
-       if(prior.effectiveFrom.toISOString().slice(0,10)>currentDay)
-        throw fail('A replacement cannot take effect before its stated local effective date. Review it on that date.',409);
-       const replaced=await model(conn).updateOne({_id:other._id,tenantId:auth.tenant._id,status:'approved',revision:other.revision},
-        {$set:{status:'retired',retiredAt:new Date(),retiredBy:auth.actor.id},$inc:{revision:1}},{session});
-       if(replaced.modifiedCount!==1)throw fail('The existing rate sheet changed. Reload before approval.',409);
-       await auditEventModel(conn).create([{actorId:auth.actor.id,action:'mobile_money.tariff.superseded',targetId:other._id,
-        metadata:{replacedBy:String(prior._id),version:other.version,newVersion:prior.version}}],{session});
-     }
+    output=await activate(conn,session,auth,prior,{ownerDirect});
+    return;
    }
-   const updates=decision==='approve'?{status:'approved',approvedAt:new Date(),approvedBy:auth.actor.id}:{status:'retired',retiredAt:new Date(),retiredBy:auth.actor.id};
+   const updates={status:'retired',retiredAt:new Date(),retiredBy:auth.actor.id};
    output=await model(conn).findOneAndUpdate({_id:prior._id,tenantId:auth.tenant._id,status:prior.status,revision:prior.revision},{$set:updates,$inc:{revision:1}},{session,new:true,runValidators:true}).lean();
    if(!output)throw fail('The tariff changed. Reload it before reviewing.',409);
-   await auditEventModel(conn).create([{actorId:auth.actor.id,action:'mobile_money.tariff.'+(decision==='approve'?'approved':'retired'),targetId:prior._id,metadata:{network:prior.network,currency:prior.currency,operation:prior.operation,version:prior.version}}],{session});
+   await auditEventModel(conn).create([{actorId:auth.actor.id,action:'mobile_money.tariff.retired',targetId:prior._id,metadata:{network:prior.network,currency:prior.currency,operation:prior.operation,version:prior.version}}],{session});
   });
   return output;
  }finally{await session.endSession();}

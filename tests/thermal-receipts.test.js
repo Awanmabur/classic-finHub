@@ -60,3 +60,15 @@ test('manual posted receipt builder rejects pending and rejected source without 
  await assert.rejects(builder.fromDetail(null,null,{execution:{status:'pending_review',journalIds:[other],sourceSnapshot:{amountMinor:'100'}}}),{status:409});
  await assert.rejects(builder.fromDetail(null,null,{execution:{status:'posted_manual',journalIds:[],sourceSnapshot:{amountMinor:'100'}}}),{status:409});
 });
+test('posted receipts print without a warning and a newer draft does not replace the last receipt',async()=>{
+ const record={_id:oid,status:'recorded',fundingState:'book_recorded',fundJournalIds:[other],
+  createdAt:new Date('2026-11-29'),operation:'cash_in',network:'MTN',networkReference:'SOURCE-1',customer:'Customer',amountMinor:'1000',currency:'UGX'};
+ const html=await ejs.renderFile(nodePath.resolve(__dirname,'../src/views/tenant/mobile-money/acknowledgement.ejs'),{
+  record,posted:receipt.postedMobile(record),reference:'CFH-POSTED',amount:'UGX 1,000',fee:'UGX 0'});
+ assert.match(html,/Print receipt/);
+ assert.doesNotMatch(html,/funds posting is unavailable|PROVIDER NOT VERIFIED|NOT PROOF OF PAYMENT/i);
+ const snapshot=require('../src/tenant/services/workspaceSnapshot.service').activity({hasMobileMoney:true,hasTransfer:true,
+  summary:{recent:[record]},transferRecords:{items:[{_id:other,beneficiary:{name:'Receiver'},createdAt:new Date('2026-11-30'),status:'requested'}]}});
+ assert.equal(snapshot.recentActivity[0].href,'/tenant/money-transfer/'+other);
+ assert.equal(snapshot.latestAcknowledgement.href,'/tenant/mobile-money/'+oid+'/acknowledgement');
+});

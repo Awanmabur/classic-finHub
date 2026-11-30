@@ -131,7 +131,7 @@ async function review(conn,tenant,actor,loanId,input){
   current=await F.access(conn,tenant,actor,'loans','loans.review',session);
   const old=await models(conn).loan.findOne({_id:id,tenantId:current.tenant._id,status:'requested',...F.scope(current.actor)}).session(session).lean();
   if(!old)throw F.fail('Loan is not pending approval in your permitted branch',409);
-  if(String(old.requestedBy)===String(current.actor.id))throw F.fail('A second authorized person must review this loan',409);
+  if(input.decision==='approve'&&String(old.requestedBy)===String(current.actor.id))throw F.fail('A second authorized person must review this loan',409);
   const result=await models(conn).loan.findOneAndUpdate({_id:id,status:'requested',revision:old.revision},{$set:{
    status:input.decision==='approve'?'approved':'declined',reviewedBy:F.oid(current.actor.id),reviewedAt:new Date(),reviewReason:note
   },$inc:{revision:1}},{session,new:true});
@@ -146,11 +146,14 @@ async function disburse(conn,tenant,actor,loanId,input){
  return F.transact(conn,async session=>{
   const current=await F.access(conn,tenant,actor,'loans','loans.disburse',session);
   if(!['Tenant Owner','Branch Manager'].includes(current.actor.role))throw F.fail('Loan disbursement requires an owner or branch manager',403);
-  const record=await models(conn).loan.findOne({_id:id,tenantId:current.tenant._id,status:'approved',...F.scope(current.actor)}).session(session).lean();
-  if(!record)throw F.fail('This loan is not approved for disbursement',409);
+  const record=await models(conn).loan.findOne({_id:id,tenantId:current.tenant._id,status:{$in:['requested','approved']},...F.scope(current.actor)}).session(session).lean();
+  if(!record)throw F.fail('This loan is unavailable for disbursement',409);
   const branch=await F.operatingBranch(conn,current.actor,input,session);
   if(String(branch._id)!==String(record.branchId))throw F.fail('Select the loan issuing branch',409);
   branchCurrency(branch,record.currency);
+  const product=await models(conn).product.findOne({_id:record.productId,tenantId:current.tenant._id,branchId:record.branchId})
+   .select('termDays').session(session).lean();
+  if(!product)throw F.fail('The original loan terms are unavailable',409);
   const auth=await treasury.access(conn,current.tenant,current.actor,{permission:'treasury.observe',session,fence:true,sourceType:'loans'});
   const fund=await F.funds(conn,auth,accountId,record.branchId,record.currency,session);
   const principal=String(record.principalMinor),receivable=await treasury.ensureCounterAccount(conn,session,{
@@ -159,8 +162,8 @@ async function disburse(conn,tenant,actor,loanId,input){
    branchId:String(record.branchId),legs:[{accountId:String(fund._id),deltaMinor:'-'+principal}],
    ledgerLines:[{accountId:String(receivable.ledgerAccountId),currency:record.currency,side:'debit',amountMinor:principal}],
    description:'Verified loan disbursement '+record.applicationRef,evidenceRef:evidence});
-  const changed=await models(conn).loan.findOneAndUpdate({_id:id,status:'approved',revision:record.revision},{$set:{
-   status:'active',dueAt:new Date(Date.now()+(await models(conn).product.findById(record.productId).session(session).lean()).termDays*86400000),sourceAccountId:fund._id,disbursementBatchId:posted.batch._id,disbursementRef:evidence,
+  const changed=await models(conn).loan.findOneAndUpdate({_id:id,status:record.status,revision:record.revision},{$set:{
+   status:'active',dueAt:new Date(Date.now()+product.termDays*86400000),sourceAccountId:fund._id,disbursementBatchId:posted.batch._id,disbursementRef:evidence,
    disbursedBy:F.oid(current.actor.id),disbursedAt:new Date(),principalOutstandingMinor:F.d(principal),
    interestOutstandingMinor:F.d(record.interestMinor)
   },$inc:{revision:1}},{session,new:true});
@@ -237,12 +240,12 @@ async function reverseRepayment(conn,tenant,actor,loanId,paymentId,input){
  return F.transact(conn,async session=>{
   const current=await F.access(conn,tenant,actor,'loans','loans.review',session);
   if(!['Tenant Owner','Branch Manager'].includes(current.actor.role))
-   throw F.fail('Independent owner or manager reversal required',403);
+   throw F.fail('An authorized owner or manager is required for this repayment correction',403);
   const record=await models(conn).loan.findOne({_id:id,tenantId:current.tenant._id,status:{$in:['active','paid']},...F.scope(current.actor)}).session(session).lean();
   if(!record)throw F.fail('Loan is unavailable for repayment correction',409);
   const p=await models(conn).payment.findOne({_id:pid,tenantId:current.tenant._id,loanId:id}).session(session).lean();
   if(!p)throw F.fail('Original repayment not found',404);
-  if(String(p.createdBy)===String(current.actor.id))
+  if(current.actor.role!=='Tenant Owner'&&String(p.createdBy)===String(current.actor.id))
    throw F.fail('Another authorized person must independently review a repayment correction',409);
   const previousReversals=await models(conn).correction.find({loanId:id,tenantId:current.tenant._id}).select('paymentId').session(session).lean();
   if(previousReversals.some(entry=>String(entry.paymentId)===String(pid)))
@@ -258,8 +261,8 @@ async function reverseRepayment(conn,tenant,actor,loanId,paymentId,input){
   const reversed=await treasury.reverseMovements(conn,session,auth,{
    sourceType:'loans',batchId:p.batchId,
    reversalSourceRef:'LOAN:'+id+':REV:'+pid,
-   description:'Independent loan repayment correction: '+reason,
-   evidenceReference:reference});
+   description:'Confirmed loan repayment correction: '+reason,
+   evidenceReference:reference},current.actor.role==='Tenant Owner'?{ownerRetailCorrectionId:pid}:{});
   const loanRow=await models(conn).loan.findOneAndUpdate({_id:id,revision:record.revision},{$set:{
    principalOutstandingMinor:F.d(newPrincipal),interestOutstandingMinor:F.d(newInterest),
    status:'active'

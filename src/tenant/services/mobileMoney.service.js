@@ -498,7 +498,7 @@ async function getSummary(conn, { from, to, operatorId, branchId, timeZone } = {
 }
 async function recent(conn,{operatorId,branchId}={}){
  const {Types}=require('mongoose'),scope={...(operatorId?{operatorId:new Types.ObjectId(operatorId)}:{}),...(branchId?{branchId:new Types.ObjectId(branchId)}:{})};
- return mobileTransactionModel(conn).find({createdAt:dateBounds(),...scope}).select('operation customer networkReference customerPhone network amountMinor currency createdAt status').sort({createdAt:-1,_id:-1}).limit(14).lean();
+ return mobileTransactionModel(conn).find({createdAt:dateBounds(),...scope}).select('operation customer networkReference customerPhone network amountMinor currency createdAt status fundingState correctionState fundJournalIds').sort({createdAt:-1,_id:-1}).limit(14).lean();
 }
 // CSV content is escaped so spreadsheet apps cannot evaluate attacker-supplied formulae.
 function csvCell(value) {

@@ -237,27 +237,21 @@ async function formContext(conn,tenant,actor,key,operationBranch,input={}){
   currencyChoices:branchCurrency.options(operationBranch),selectedCurrency:operationBranch?branchCurrency.resolve(operationBranch,input.currency):null};
  if(key==='money_transfer'){
   const service=require('./moneyTransfer.service');
-  const [list,queue]=await Promise.all([
-   service.list(conn,tenant,actor),
-   ['Tenant Owner','Branch Manager','Reconciliation Officer'].includes(actor.role)&&hasPermission(actor,'money_transfer.review')?service.reviewQueue(conn,tenant,actor):[]]);
-  return {...common,destinationBranches:activeBranches.filter(branch=>String(branch._id)!==selectedId),countryOptions:require('../../utils/selectionOptions').countryOptions(),records:list,queue,canCreate:['Tenant Owner','Money Transfer Operator'].includes(actor.role)&&hasPermission(actor,'money_transfer.create'),
-   canReview:['Tenant Owner','Branch Manager','Reconciliation Officer'].includes(actor.role)&&hasPermission(actor,'money_transfer.review')};
+  const list=await service.list(conn,tenant,actor);
+  return {...common,destinationBranches:activeBranches.filter(branch=>String(branch._id)!==selectedId),countryOptions:require('../../utils/selectionOptions').countryOptions(),records:list,canCreate:['Tenant Owner','Money Transfer Operator'].includes(actor.role)&&hasPermission(actor,'money_transfer.create')};
  }
  if(key==='banking'){
   const service=require('./banking.service');
-  const [references,list,queue]=await Promise.all([selected?service.listReferences(conn,tenant,operatingActor,{branchId:selectedId}):[],service.list(conn,tenant,actor),
-   service.reviewer(actor)&&hasPermission(actor,'banking.review')?service.reviewQueue(conn,tenant,actor):[]]);
+  const [references,list]=await Promise.all([selected?service.listReferences(conn,tenant,operatingActor,{branchId:selectedId}):[],service.list(conn,tenant,actor)]);
   if(selected&&hasModuleForUser(tenant,actor,'accounts')&&hasPermission(actor,'accounts.view'))references.push(...await require('../customerAccounts/bankingBridge').choices(conn,tenant,actor,{branchId:selectedId}));
-  return {...common,references,records:list,queue,canCreate:service.operator(actor)&&hasPermission(actor,'banking.requests.create'),
-   canReview:service.reviewer(actor)&&hasPermission(actor,'banking.review')};
+  return {...common,references,records:list,canCreate:service.operator(actor)&&hasPermission(actor,'banking.requests.create')};
  }
  const service=require('./forex.service');
- const [choices,list,rateQueue,quoteQueue]=await Promise.all([selected?
+ const [choices,list,rateQueue]=await Promise.all([selected?
   service.entryRateChoices(conn,tenant,operatingActor,selected):{rates:[],expiredPairs:[]},service.listQuotes(conn,tenant,actor),
-  service.reviewer(actor)&&hasPermission(actor,'forex.rate_review')?service.rateReviewQueue(conn,tenant,actor):[],
-  service.reviewer(actor)&&hasPermission(actor,'forex.quotes.review')?service.quoteReviewQueue(conn,tenant,actor):[]]);
- return {...common,...choices,records:list,rateQueue,quoteQueue,amountLabel:service.amountLabel,
-  canPropose:service.operator(actor)&&hasPermission(actor,'forex.rate_manage'),canQuote:service.operator(actor)&&hasPermission(actor,'forex.quotes.create'),
-  canRateReview:service.reviewer(actor)&&hasPermission(actor,'forex.rate_review'),canQuoteReview:service.reviewer(actor)&&hasPermission(actor,'forex.quotes.review')};
+  service.reviewer(actor)&&hasPermission(actor,'forex.rate_review')?service.rateReviewQueue(conn,tenant,actor):[]]);
+ return {...common,...choices,records:list,rateQueue,amountLabel:service.amountLabel,
+  canPropose:service.canSetRate(actor),canQuote:service.operator(actor)&&hasPermission(actor,'forex.quotes.create'),
+  canRateReview:service.reviewer(actor)&&hasPermission(actor,'forex.rate_review')};
 }
 module.exports={definitions,definition,authorize,scopeFor,filtersFor,queryFor,describe,records,report,financialStatsFromGroups,finalizedForexRows,csv,formContext,formatAmount,fail};

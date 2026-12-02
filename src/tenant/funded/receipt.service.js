@@ -29,7 +29,10 @@ async function fromDetail(conn,tenant,detail){
    if(row.action==='transfer_collect'){
     lines.push(['Payout status',detail.source?.status==='paid_out_manual'?'Paid out':'Outstanding']);
    }
-   if(row.payoutFx)lines.push(['Receiver cash paid',money(row.payoutFx.payoutMinor,row.payoutFx.targetCurrency)]);
+   if(row.action==='transfer_payout'){
+    lines.push(['Payout method',row.payoutAccountKind==='wallet'?'Mobile money':'Cash']);
+    if(row.payoutFx)lines.push(['Amount paid',money(row.payoutFx.payoutMinor,row.payoutFx.targetCurrency)]);
+   }
   }else if(row.sourceType==='banking'){
    partyLabel='Account operation';party=String(s.kind||'Banking instruction').replaceAll('_',' ');
   }

@@ -106,5 +106,6 @@ test('Specialized operational forms retain CSRF, idempotency and server-selected
  const bank=await ejs.renderFile(path.resolve(__dirname,'../src/views/tenant/banking/index.ejs'),{user:actor('Banking Operator'),csrfToken:'test-csrf',data:{...base,references:[],workspaceTitle:'Deposit',workspaceOperation:'deposit_request'}});
  assert.match(bank,/name="kind" value="deposit_request"/);assert.doesNotMatch(bank,/name="destinationId"/);assert.match(bank,/name="_csrf" value="test-csrf"/);assert.doesNotMatch(bank,/name="branchId"/);
  const fx=await ejs.renderFile(path.resolve(__dirname,'../src/views/tenant/forex/index.ejs'),{user:actor('Forex Operator'),csrfToken:'csrf',data:{...base,rates:[],rateQueue:[],quoteQueue:[],canQuote:true,canPropose:true,canRateReview:false,canQuoteReview:false,amountLabel:service.formatAmount,workspaceTitle:'Buy forex from customer',workspaceOperation:'buy'}});
- assert.match(fx,/Forex Operations - Buy/);assert.match(fx,/name="operation" value="buy"/);assert.doesNotMatch(fx,/<form[^>]*action="\/tenant\/forex\/rates"/);
+ assert.match(fx,/<form[^>]*action="\/tenant\/forex\/exchanges"/);assert.match(fx,/name="operation" value="buy"/);
+ assert.match(fx,/>Record exchange<\/button>/);assert.doesNotMatch(fx,/<form[^>]*action="\/tenant\/forex\/rates"/);
 });

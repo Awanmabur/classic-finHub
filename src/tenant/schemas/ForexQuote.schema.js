@@ -21,6 +21,10 @@ const schema=new mongoose.Schema({
  sourceRateDecimal:{type:String,immutable:true},
  sourceMinor:{type:mongoose.Schema.Types.Decimal128,required:true,immutable:true},
  targetMinor:{type:mongoose.Schema.Types.Decimal128,required:true,immutable:true},
+ acquisitionCost:{type:new mongoose.Schema({
+  amountMinor:{type:String,required:true,immutable:true,match:/^[1-9]\d{0,17}$/},
+  reference:{type:String,required:true,immutable:true,minlength:5,maxlength:120}
+ },{_id:false,strict:'throw'}),default:undefined,immutable:true},
  expiresAt:{type:Date,required:true,immutable:true},
  validMinutes:{type:Number,min:5,max:60,required:true,immutable:true},
  note:{type:String,required:true,maxlength:400,immutable:true},

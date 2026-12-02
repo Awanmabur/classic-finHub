@@ -2,13 +2,13 @@
  const compactTable=typeof compact!=='undefined'&&compact;
  const profitOnly=typeof earningsOnly!=='undefined'&&earningsOnly;
  const columns=profitOnly?[
-  ['netMinor','Profit / loss'],['incomeMinor','Posted income'],['expenseMinor','Posted expenses']
+  ['netMinor','Posted result'],['incomeMinor','Posted income'],['expenseMinor','Posted expenses']
  ]:compactTable?[
-  ['netMinor','Profit / loss'],['count','Transactions'],['amountMinor','Transaction amount'],
+  ['netMinor','Posted result'],['count','Transactions'],['amountMinor','Transaction amount'],
   ['incomeMinor','Posted income'],['expenseMinor','Posted expenses']
  ]:[
   ['count','Transactions'],['amountMinor','Transaction amount'],['incomeMinor','Posted income'],
-  ['expenseMinor','Posted expenses'],['netMinor','Posted profit']
+  ['expenseMinor','Posted expenses'],['netMinor','Posted result']
  ];
  const numbers=new Intl.NumberFormat('en-GB');
 %>
@@ -30,7 +30,8 @@
      <% for(const [key,name] of columns){ const value=row[key]; %>
       <td role="cell">
        <% if(!compactTable){ %><span class="summaryReportColumnLabel" aria-hidden="true"><%= name %></span><% } %>
-       <span <% if(key==='netMinor'&&value!=null){ %>class="summaryReportProfit <%= String(value).startsWith('-')?'summaryReportLoss':'' %>"<% } %>><%= value==null?(key==='netMinor'?'No posted earnings':'—'):key==='count'?numbers.format(value):data.formatMoney(value,row.currency) %></span>
+       <span <% if(key==='netMinor'&&value!=null&&!row.unmeasuredFxCount){ %>class="summaryReportProfit <%= String(value).startsWith('-')?'summaryReportLoss':'' %>"<% } %>><%= value==null?(key==='netMinor'?(row.unmeasuredFxCount?'FX result incomplete':'No posted earnings'):'—'):key==='count'?numbers.format(value):data.formatMoney(value,row.currency) %></span>
+       <% if(key==='netMinor'&&value!=null&&row.unmeasuredFxCount){ %><span class="tiny">FX result incomplete</span><% } %>
       </td>
      <% } %>
     </tr>

@@ -330,10 +330,10 @@ async function closeSettledAccount(conn,tenant,actor,accountId,input={}){
 // Retained for existing integrations that invoke the old wallet-specific API.
 const archiveUnusedWallet=archiveUnusedAccount,assertUnusedWalletArchivable=assertUnusedAccountArchivable;
 async function ensureCounterAccount(conn,session,{tenantId,branchId,currency,purpose,actorId}){
- if(!session?.inTransaction()||!currencyCodes.includes(currency)||!['opening_equity','capital_contribution','settlement_clearing','reconciliation_suspense','fee_income','agent_commission_income','expense','interbranch_payable','interbranch_receivable','loan_receivable','loan_interest_income','airtime_inventory','airtime_profit_income'].includes(purpose))throw fail('Invalid internal treasury counter account');
+ if(!session?.inTransaction()||!currencyCodes.includes(currency)||!['opening_equity','capital_contribution','settlement_clearing','reconciliation_suspense','fee_income','agent_commission_income','expense','interbranch_payable','interbranch_receivable','loan_receivable','loan_interest_income','airtime_inventory','airtime_profit_income','fx_realized_gain','fx_realized_loss'].includes(purpose))throw fail('Invalid internal treasury counter account');
  const Counter=models(conn).counter,lookup={branchId:oid(branchId),currency,purpose};let counter=await Counter.findOne(lookup).session(session).lean();if(counter){if(String(counter.tenantId)!==String(tenantId))throw fail('Counter account belongs to a different tenant',403);return counter;}
  const code=`TRS_${purpose.toUpperCase()}_${currency}`;
- const [chart]=await core.ledgerAccountModel(conn).create([{branchId,code,name:`Treasury ${purpose.replaceAll('_',' ')} (${currency})`,currency,category:['opening_equity','capital_contribution'].includes(purpose)?'equity':['fee_income','agent_commission_income','loan_interest_income','airtime_profit_income'].includes(purpose)?'income':purpose==='expense'?'expense':['interbranch_receivable','loan_receivable','airtime_inventory'].includes(purpose)?'asset':'liability',createdBy:oid(actorId)}],{session});
+ const [chart]=await core.ledgerAccountModel(conn).create([{branchId,code,name:`Treasury ${purpose.replaceAll('_',' ')} (${currency})`,currency,category:['opening_equity','capital_contribution'].includes(purpose)?'equity':['fee_income','agent_commission_income','loan_interest_income','airtime_profit_income','fx_realized_gain'].includes(purpose)?'income':['expense','fx_realized_loss'].includes(purpose)?'expense':['interbranch_receivable','loan_receivable','airtime_inventory'].includes(purpose)?'asset':'liability',createdBy:oid(actorId)}],{session});
  [counter]=await Counter.create([{tenantId:oid(tenantId),...lookup,ledgerAccountId:chart._id,ledgerCode:code}],{session});return counter;
 }
 async function expectedAt(conn,account,at,session=null){
@@ -715,7 +715,7 @@ async function postCrossCurrencyTransferPayout(conn,session,authorization,execut
  if(String(source.destinationBranchId||source.branchId)!==targetBranch)
   throw fail('Destination branch was changed after the collection',403);
  const base={sourceType:'forex',sourceRef:'FUNDED:'+execution._id,branchId:targetBranch,
-  operatingActorId:String(execution.createdBy),description:'Actual cross-currency PIN remittance cash payout '+source.currency+' to '+fx.targetCurrency,
+  operatingActorId:String(execution.createdBy),description:'Actual cross-currency PIN remittance payout '+source.currency+' to '+fx.targetCurrency,
   evidenceRef:execution.evidenceReference};
  if(sourceBranch===targetBranch){
   return applyMovements(conn,session,authorization,{...base,legs:[

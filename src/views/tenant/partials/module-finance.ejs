@@ -8,9 +8,9 @@
     {title:showSharedForex?'Shared Treasury · reference':'Operating assets · book',items:showSharedForex?sharedTreasuryAssets:moduleAssets,
       empty:moduleKey==='forex'?'Set up Forex stock and settlement balances in Treasury':'No opened module-specific accounts',
       note:showSharedForex?'These shared balances are shown for context only, not allocated to Forex or added again to total assets.':'Only actual opened financial accounts appear here; shared balances are held once in Treasury.'},
-    {title:'Posted income · '+(moduleFinance.periodLabel||'today'),items:modulePosting.income||[],empty:'No income posted',note:'Actual collected fees and recognized income only. Currency trading gains require matched inventory cost.'},
+    {title:'Posted income · '+(moduleFinance.periodLabel||'today'),items:modulePosting.income||[],empty:'No income posted',note:'Actual collected fees and recognized income. Forex sale gains require an actual acquisition cost.'},
     {title:'Posted expenses · '+(moduleFinance.periodLabel||'today'),items:modulePosting.expenses||[],empty:'No expenses posted',note:'Actual booked expenses only, not anticipated costs.'},
-    {title:'Posted net income · '+(moduleFinance.periodLabel||'today'),items:modulePosting.net||[],empty:'No posted net income',note:moduleKey==='forex'?'Operating income less booked expenses; Forex trading profit is not fabricated without verified inventory cost basis.':'Posted income less posted expenses.'}
+    {title:'Posted net income · '+(moduleFinance.periodLabel||'today'),items:modulePosting.net||[],empty:'No posted net income',note:moduleKey==='forex'?'Includes measured gains and losses from sales with a recorded acquisition cost.':'Posted income less posted expenses.'}
    ];
    const recordCards=recordStats?[
     {title:'Transactions in selected period',value:recordStats.total+' records',items:[],note:'One count per saved record; pending instructions are not posted transactions.'},

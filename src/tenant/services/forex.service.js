@@ -10,6 +10,7 @@ const {reserveUsage}=require('../../platform/services/commercial.service');
 const mobile=require('./mobileMoney.service');
 const rateAvailability=require('./exchangeRateAvailability.service');
 const rateUnits=require('./forexRateUnits.service');
+const acquisition=require('./forexAcquisitionCost.service');
 const OID=/^[a-f\d]{24}$/i;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const {forexCurrencies:DECIMALS,currencyCodes}=require('../../config/currencies');
@@ -186,6 +187,7 @@ function equivalent(existing,actor,branchId,v){return String(existing.createdBy)
  (existing.operation||'quote')===(v.operation||'quote')&&(existing.originModule||'forex')===(v.originModule||'forex')&&
  String(existing.originRecordId||'')===String(v.originRecordId||'')&&require('./operationCapture.service').equivalent('forex',existing.capture,v.capture)&&
  String(existing.rateId)===v.rateId&&Boolean(existing.sourceRateDecimal)===v.reverse&&existing.customerLabel===v.customerLabel&&existing.note===v.note&&
+ acquisition.matches(existing.acquisitionCost,v.acquisitionCost,existing.toCurrency)&&
  existing.sourceMinor.toString()===v.sourceMinor.toString()&&existing.validMinutes===v.validMinutes;}
 function quoteEconomics(input,rate){
  if(['buy','sell'].includes(input.operation)&&(!currencyCodes.includes(rate.fromCurrency)||!currencyCodes.includes(rate.toCurrency)))throw fail('Buy and sell operations require currencies supported by the funds books',409);
@@ -196,24 +198,28 @@ function quoteEconomics(input,rate){
  if(input.operation==='buy'&&proposedFee===targetMinor)throw fail('Commission must leave a positive customer settlement amount');
  return {sourceMinor,targetMinor};
 }
-async function createQuote(conn,tenant,actor,input){
+async function createQuote(conn,tenant,actor,input,{session=null,directTrade=false}={}){
  moduleAccess(tenant,actor,'forex.quotes.create');if(!operator(actor))throw fail('Quote creation role required',403);
  const v=quoteInput(input);
+ v.acquisitionCost=acquisition.read(input,actor,{operation:v.operation,directTrade:directTrade&&session?.inTransaction()});
  if(v.originModule!=='forex'&&!hasModuleForUser(tenant,actor,v.originModule))throw fail('The source financial module is not assigned to this account',403);
- const branchId=String((await require('./transactionBranch.service').resolveTransactionBranch(conn,actor,input))._id);await ensureTenantIndexes(conn);
- const Quote=forexQuoteModel(conn),existing=await Quote.findOne({idempotencyKey:v.idempotencyKey}).lean();
+ const Branch=session?{findOne:query=>branchModel(conn).findOne(query).session(session),find:query=>branchModel(conn).find(query).session(session)}:undefined;
+ const branchId=String((await require('./transactionBranch.service').resolveTransactionBranch(conn,actor,input,{Branch}))._id);
+ if(!session)await ensureTenantIndexes(conn);
+ const Quote=forexQuoteModel(conn),existing=await Quote.findOne({idempotencyKey:v.idempotencyKey}).session(session).lean();
  if(existing){const base=minor(v.amount,existing.fromCurrency);
   const pricing=await require('../pricing/apply').resolve(conn,tenant,branchId,input,{operation:'forex.'+v.operation,currency:existing.toCurrency,amountMinor:existing.targetMinor,existing,providedMinor:require('./operationCapture.service').commissionMinor(v.capture,existing.toCurrency),field:'commission'});
   if(pricing)v.capture.commission=require('../pricing/apply').decimal(pricing.feeMinor,existing.toCurrency);
   if(!equivalent(existing,actor,branchId,{...v,sourceMinor:base}))throw fail('Request reference reused with different quote details',409);
   return {quote:existing,duplicate:true};}
  if(v.capture.commission!=='0')throw fail('Forex exchanges do not charge an additional fee; use the approved Buy/Sell rate',400);
- const session=await conn.startSession();let quote;
- try{await session.withTransaction(async()=>{
+ let quote;
+ const save=async session=>{
   const authorization=await financialAuth.fenceAction(conn,session,actor,tenant,'forex','forex.quotes.create',{branchId});
+  if(v.acquisitionCost&&authorization.actor.role!=='Tenant Owner')throw fail('Only the tenant owner can record acquisition cost',403);
   if(v.originModule!=='forex'&&!hasModuleForUser(authorization.tenant,authorization.actor,v.originModule))
    throw fail('Source module assignment changed. Refresh the exchange form.',403);
-  const Rate=forexRateModel(conn),now=new Date(),minRemainingMs=v.validMinutes*60000;
+  const Rate=forexRateModel(conn),now=new Date(),minRemainingMs=directTrade?0:v.validMinutes*60000;
   const active={status:'active',expiresAt:{$gt:new Date(now.getTime()+minRemainingMs)}};
   const sourceSide=v.reverse?rateUnits.oppositeSide(v.operation):v.operation;
   const filter={_id:v.rateId,branchId};
@@ -234,6 +240,7 @@ async function createQuote(conn,tenant,actor,input){
   if(v.reverse&&await Rate.exists({branchId,...active,fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,side:directSide}).session(session))
    throw rateAvailability.problem('changed',direction);
   const {sourceMinor,targetMinor}=quoteEconomics(v,rate);
+  const acquisitionCost=acquisition.normalize(v.acquisitionCost,rate.toCurrency);
   // Do not apply legacy "additional commission" pricing on new direct Forex.
   // Historical quotes and their immutable captured fees are retained.
   // The exchange rate alone is not yet a measured realized profit.
@@ -249,17 +256,21 @@ async function createQuote(conn,tenant,actor,input){
   [quote]=await Quote.create([{reference:`FX-${crypto.randomBytes(12).toString('hex').toUpperCase()}`,
    idempotencyKey:v.idempotencyKey,branchId,createdBy:actor.id,customerLabel:v.customerLabel,operation:v.operation,originModule:v.originModule,originRecordId:v.originRecordId,capture:v.capture,pricing:v.pricing,rateId:rate._id,
    fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,rateDecimal:rate.rateDecimal,
-   sourceRateDecimal:rate.sourceRateDecimal,
+   sourceRateDecimal:rate.sourceRateDecimal,acquisitionCost,
    sourceMinor:String(sourceMinor),targetMinor:String(targetMinor),note:v.note,validMinutes:v.validMinutes,
-   expiresAt:new Date(now.getTime()+v.validMinutes*60000)}],{session});
+   expiresAt:new Date(directTrade?Math.min(now.getTime()+v.validMinutes*60000,new Date(rate.expiresAt).getTime()):now.getTime()+v.validMinutes*60000)}],{session});
   await auditEventModel(conn).create([{action:'forex.quote.created',actorId:actor.id,targetId:quote._id,
    metadata:{branchId,reference:quote.reference,operation:v.operation,originModule:v.originModule,originRecordId:v.originRecordId||undefined,
-    pair:`${rate.fromCurrency}/${rate.toCurrency}`,...(v.reverse?{reciprocalRateId:String(rate._id),sourceRateDecimal:rate.sourceRateDecimal}:{})}}],{session});
- });return {quote,duplicate:false};}
+    pair:`${rate.fromCurrency}/${rate.toCurrency}`,...(acquisitionCost?{acquisitionCost}:{}),
+    ...(v.reverse?{reciprocalRateId:String(rate._id),sourceRateDecimal:rate.sourceRateDecimal}:{})}}],{session});
+ };
+ if(session){await save(session);return {quote,duplicate:false};}
+ const tx=await conn.startSession();
+ try{await tx.withTransaction(()=>save(tx));return {quote,duplicate:false};}
  catch(e){if(e.code===11000){const found=await Quote.findOne({idempotencyKey:v.idempotencyKey}).lean();
   if(found&&equivalent(found,actor,branchId,{...v,sourceMinor:minor(v.amount,found.fromCurrency)}))return {quote:found,duplicate:true};
   throw fail('Quote identifier already used',409);}throw e;}
- finally{await session.endSession();}
+ finally{await tx.endSession();}
 }
 async function decideQuote(conn,tenant,actor,quoteId,input){
  moduleAccess(tenant,actor,'forex.quotes.review');if(!reviewer(actor))throw fail('Independent reviewer required',403);

@@ -2,6 +2,7 @@
    const currentBranchId = currentBranch ? String(currentBranch._id) : null;
    const branchProblem = typeof operationBranchError === 'string' && operationBranchError ? operationBranchError : 'An active operating branch must be assigned to your account before creating records.';
    const actualForexCurrencies=[...new Set((data.currencyChoices||[]).map(option=>option.code))];
+   const directExchange=['buy','sell'].includes(data.workspaceOperation);
    const proposalCurrencies=[...actualForexCurrencies,...(actualForexCurrencies.includes('EUR')?[]:['EUR'])];
    const approvedForexRates=(data.rates||[]).filter(rate=>!rate.sourceRateDecimal&&rate.status==='active'&&new Date(rate.expiresAt)>new Date()); %>
 <section class="view show">
@@ -47,8 +48,8 @@
  <% (data.retiredRates||[]).forEach(r=>{ %><tr><td><%= r.fromCurrency %> → <%= r.toCurrency %></td><td><%= r.side %></td><td><%= r.rateDecimal %></td><td><%= r.retiredAt?new Date(r.retiredAt).toISOString().slice(0,16).replace('T',' '):'—' %> UTC</td><td><%= r.retireNote||'—' %></td></tr><% }) %>
  </tbody></table></div></section><% } %>
  <div class="grid" style="margin-top:14px">
- <% if(data.canQuote && currentBranchId && data.workspaceOperation!=='rates'){ %><form class="card" method="post" action="/tenant/forex/quotes" autocomplete="off" data-forex-form><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="idempotencyKey" value="<%= data.idempotencyKey %>"><input type="hidden" name="operation" value="<%= ['buy','sell'].includes(data.workspaceOperation)?data.workspaceOperation:'quote' %>">
-  <div class="cardHead"><b><%= data.workspaceOperation==='buy'?'Forex Operations - Buy':data.workspaceOperation==='sell'?'Forex Operations - Sell':'Create a customer quote' %></b><span>Locked rate snapshot · actual cash trade</span></div><div class="cardBody" style="display:grid;gap:12px">
+ <% if(data.canQuote && currentBranchId && data.workspaceOperation!=='rates'){ %><form class="card" method="post" action="<%= directExchange?'/tenant/forex/exchanges':'/tenant/forex/quotes' %>" autocomplete="off" data-forex-form><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="idempotencyKey" value="<%= data.idempotencyKey %>"><input type="hidden" name="operation" value="<%= directExchange?data.workspaceOperation:'quote' %>">
+  <div class="cardHead"><b><%= data.workspaceOperation==='buy'?'Buy forex from customer':data.workspaceOperation==='sell'?'Sell forex to customer':'Create a customer quote' %></b></div><div class="cardBody" style="display:grid;gap:12px">
    <%- include('_entry-form',{currentBranchId}) %>
   </div></form><% } %>
  <section class="card"><div class="cardHead"><b>Recent quotations</b><span>Branch and role scoped</span></div><div class="cardBody txList"><% if(!data.records.items.length){ %><p class="tiny">No quotes in your permitted scope.</p><% } %><% data.records.items.slice(0,12).forEach(q=>{ %><div class="tx"><div class="txMeta"><b><a href="/tenant/forex/<%= q._id %>"><%= q.reference %></a></b><span><%= q.fromCurrency %> → <%= q.toCurrency %> · <%= q.status.replaceAll('_',' ') %> · <%= q.originModule==='mobile_money'?'Source Mobile Money · '+(q.originNetwork||'')+' '+(q.originOperation==='cash_out'?'Withdrawal':'Deposit'):q.originModule==='banking'?'Source Banking':q.originModule==='money_transfer'?'Source Money Transfer':'Direct Forex' %></span></div><b><%= data.amountLabel(q.sourceMinor,q.fromCurrency) %></b></div><% }) %></div><div class="cardBody"><a class="btn" href="/tenant/forex/history">All quotes</a></div></section>

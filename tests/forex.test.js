@@ -97,12 +97,13 @@ test('posted forex history remains branch and originator scoped when filtering',
  assert.deepEqual(query,{branchId:branch,createdBy:actorId,status:'posted_manual'});
  await assert.rejects(fx.listQuotes(null,base,actor('Forex Operator'),{status:'not_a_state'}),{status:400});
 });
-test('executable forex forms offer eligible approved pairs and a validity the selected rate can honor',async()=>{
+test('direct Forex forms offer approved trading rates and matching money accounts',async()=>{
  const rates=[{_id:'507f1f77bcf86cd799439021',branchId:branch,status:'active',side:'quote',fromCurrency:'EUR',toCurrency:'USD',rateDecimal:'1.10',expiresAt:new Date(Date.now()+3600000)},
   {_id:'507f1f77bcf86cd799439022',branchId:branch,status:'active',side:'buy',fromCurrency:'USD',toCurrency:'SSP',rateDecimal:'100',expiresAt:new Date(Date.now()+10*60000)},
   {_id:'507f1f77bcf86cd799439023',branchId:branch,status:'active',side:'buy',fromCurrency:'KES',toCurrency:'USD',rateDecimal:'0.01',expiresAt:new Date(Date.now()+3600000)}];
  const template=path.join(__dirname,'../src/views/tenant/forex/_entry-form.ejs');
- const locals={currentBranchId:branch,user:actor('Forex Operator'),data:{rates,workspaceOperation:'buy',currencyChoices:[{code:'USD'},{code:'SSP'}],idempotencyKey:crypto.randomUUID()}};
+ const locals={currentBranchId:branch,user:actor('Forex Operator'),data:{rates,workspaceOperation:'buy',currencyChoices:[{code:'USD'},{code:'SSP'}],idempotencyKey:crypto.randomUUID(),
+  forexAccounts:[{_id:'foreign-wallet',name:'Dollar wallet',kind:'wallet',currency:'USD'},{_id:'settlement-wallet',name:'Local wallet',kind:'wallet',currency:'SSP'}]}};
  const html=await ejs.renderFile(template,locals);
  assert.doesNotMatch(html,/value="(?:EUR|KES)"/);
  assert.doesNotMatch(html,new RegExp(rates[0]._id+'|'+rates[2]._id));
@@ -114,12 +115,15 @@ test('executable forex forms offer eligible approved pairs and a validity the se
  assert.doesNotMatch(sellHtml,new RegExp(rates[1]._id));
  assert.match(sellHtml,/data-side="sell"/);
  assert.match(html,/data-expires-at="[^"]+"/);
- const selected=Number(html.match(/<input type="hidden" name="validMinutes" value="(\d+)"/)[1]);
- assert(selected>=5&&selected<10);
- assert.doesNotMatch(html,/<select name="validMinutes"/,'the approved quotation window is automatic');
+ assert.match(html,/name="foreignAccountId"[^>]+required/);
+ assert.match(html,/value="foreign-wallet"[^>]+selected/);
+ assert.match(html,/value="settlement-wallet"[^>]+selected/);
+ assert.match(html,/name="confirmFundsExchanged"[^>]+required/);
+ assert.doesNotMatch(html,/name="validMinutes"/,'instant exchanges only need a currently active rate');
  const indicative=await ejs.renderFile(template,{...locals,data:{...locals.data,workspaceOperation:'quote'}});
  assert.match(indicative,/value="EUR"/);
  assert.match(indicative,/Indicative quotation/);
+ assert.match(indicative,/<input type="hidden" name="validMinutes" value="\d+"/);
 });
 test('Forex forms use a reverse rate when the same-side direct rate is unavailable',async()=>{
  const {orient}=require('../src/tenant/services/forexRateUnits.service');
@@ -133,7 +137,9 @@ test('Forex forms use a reverse rate when the same-side direct rate is unavailab
  const paired=await render([direct,reverse]);
  assert.match(paired,new RegExp('value="'+direct._id+'"[^>]+selected'));
  assert.match(paired,new RegExp('value="'+stored._id+':reverse"[^>]+data-rate="1200"[^>]+data-reverse="true"[^>]+disabled'));
- const fallback=await render([{...direct,expiresAt:new Date(Date.now()+120000)},reverse]);
+ const validForTwoMinutes=await render([{...direct,expiresAt:new Date(Date.now()+120000)},reverse]);
+ assert.match(validForTwoMinutes,new RegExp('value="'+direct._id+'"[^>]+selected'));
+ const fallback=await render([{...direct,expiresAt:new Date(Date.now()-1000)},reverse]);
  assert.match(fallback,new RegExp('value="'+stored._id+':reverse"[^>]+data-from="UGX"[^>]+data-to="USD"[^>]+selected'));
  assert.match(fallback,/Reverse rate/);
  assert.doesNotMatch(fallback,new RegExp('value="'+stored._id+'"'));

@@ -13,7 +13,7 @@ const paymentKinds=['cash','bank','wallet'];
 function configuredModules(accounts,customerCurrencies,enabled,{crossCurrencyMobileMoney=process.env.CLASSICFIN_MOMO_FX_POSTING_ENABLED==='true'}={}){
  const payments=accounts.filter(account=>paymentKinds.includes(account.kind));
  const clearing=accounts.filter(account=>account.kind==='transfer_clearing');
- const stock=accounts.filter(account=>account.kind==='forex_stock');
+ const exchangeAccounts=accounts.filter(account=>account.kind==='forex_stock'||paymentKinds.includes(account.kind));
  const wallets=accounts.filter(account=>account.kind==='wallet');
  const payable=currency=>payments.some(account=>account.currency===currency);
  const canBank=customerCurrencies.some(payable)||(enabled.forex&&customerCurrencies.length>1);
@@ -22,12 +22,12 @@ function configuredModules(accounts,customerCurrencies,enabled,{crossCurrencyMob
    payment.kind!=='wallet'&&(payment.currency===wallet.currency||crossCurrencyMobileMoney&&payment.kind==='cash'))),
   money_transfer:clearing.some(account=>payable(account.currency)),
   banking:canBank,
-  forex:stock.some(account=>payments.some(payment=>payment.currency!==account.currency)),
+  forex:exchangeAccounts.some(account=>payments.some(payment=>payment.currency!==account.currency)),
   expenses:payments.length>0
  }).filter(([key,configured])=>configured&&enabled[key]).map(([key])=>key);
 }
 async function operatingConfiguration(conn,tenant,user,branch){
- if(!branch)return [];
+ if(!branch)return {modules:[],payoutReady:false};
  const enabled=Object.fromEntries([...Object.keys(moduleFlags),'expenses','customers','accounts'].map(key=>
   [key,hasModuleForUser(tenant,user,key)&&hasPermission(user,key+'.view')]));
  try{
@@ -45,16 +45,17 @@ async function operatingConfiguration(conn,tenant,user,branch){
    }).maxTimeMS(2000):[],
    enabled.accounts?directory.customerModel(conn).exists(scope).maxTimeMS(2000):null
   ]);
-  const accounts=rows.filter(account=>(account.moduleKey==='shared'||enabled[account.moduleKey])&&
+  const accounts=rows.filter(account=>(account.moduleKey==='shared'||hasModuleForUser(tenant,user,account.moduleKey))&&
    (account.kind!=='cash'||String(account.operatorId)===String(user.id)));
   const usable=accounts.filter(account=>account.status==='active'&&account.reconciliationState==='matched');
   const modules=configuredModules(usable,currencies,enabled);
   if(enabled.customers)modules.push('customers');
   if(enabled.accounts&&customer)modules.push('accounts');
-  return modules;
+  const payoutReady=enabled.money_transfer&&usable.some(account=>account.kind==='cash'||account.kind==='wallet');
+  return {modules,payoutReady};
  }catch(error){
   console.warn(JSON.stringify({event:'dashboard.configuration_unavailable',code:String(error.code||error.name||'UNKNOWN').slice(0,80)}));
-  return [];
+  return {modules:[],payoutReady:false};
  }
 }
 async function overview(conn,tenant,user,options={}){
@@ -99,7 +100,7 @@ async function overview(conn,tenant,user,options={}){
   })
  ]);
  const moduleActivity={mobile_money:mobileRows,money_transfer:transferRows,banking:bankingRows,forex:forexRows};
- const configuredInView=viewedConfiguration||configuration;
+ const configuredInView=(viewedConfiguration||configuration).modules;
  const visibleDashboardModules=Object.keys(moduleFlags).filter(key=>flags[moduleFlags[key]]&&
   (configuredInView.includes(key)||moduleActivity[key].length||(workspaceSnapshot.todayByCurrency?.[key]||[]).length));
  const dashboardStatCurrencies=[...new Set([
@@ -112,7 +113,7 @@ async function overview(conn,tenant,user,options={}){
  const activity=snapshot.activity({...flags,summary:{recent:mobileRows},bankingRecords:{items:bankingRows},
   forexRecords:{items:forexRows},transferRecords:{items:transferRows}});
  return {...flags,financeOverview,mobileMarkets,mobileMarket:mobileMarkets[0]||null,dashboardStatCurrencies,
-  visibleDashboardModules,dashboardTransactionModules:configuration,
+  visibleDashboardModules,dashboardTransactionModules:configuration.modules,dashboardPayoutReady:configuration.payoutReady,
   dashboardCurrency:typeof options.currency==='string'?options.currency:'',
   workspaceSnapshot:{...workspaceSnapshot,...activity}};
 }

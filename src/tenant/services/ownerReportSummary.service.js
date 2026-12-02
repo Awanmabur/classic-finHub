@@ -90,6 +90,8 @@ function summarize(transactions, postings) {
   const moduleOrder = Object.keys(moduleLabels);
   return {
     totalCount: transactions.totalCount,
+    ...(postings.unmeasuredFxCount ? { unmeasuredFxCount: postings.unmeasuredFxCount } : {}),
+    ...(postings.fxCoverageUnavailable ? { fxCoverageUnavailable: true } : {}),
     byCurrency: byCurrency.sort(currencyOrder),
     byModule: byModule.sort((a, b) =>
       moduleOrder.indexOf(a.moduleKey) - moduleOrder.indexOf(b.moduleKey) || currencyOrder(a, b)
@@ -121,12 +123,15 @@ function csv(report) {
   const amount = (row, key) => row[key] == null ? '' :
     amountLabel(row[key], row.currency).slice(row.currency.length + 1).replaceAll(',', '');
   const breakdown = (row, module) => [
-    ...context, module, row.currency, row.count, ...['amountMinor', 'incomeMinor', 'expenseMinor', 'netMinor'].map(key => amount(row, key))
+    ...context, module, row.currency, row.count,
+    ...['amountMinor', 'incomeMinor', 'expenseMinor', 'netMinor'].map(key => amount(row, key)),
+    row.unmeasuredFxCount ?? ''
   ];
   const rows = [
     ['From', 'To', 'Branch', 'Time zone', 'Module', 'Currency', 'Recorded transaction count',
-      'Transaction amount', 'Posted income', 'Posted expenses', 'Posted profit'],
-    [...context, 'All modules (distinct transactions)', '', report.totalCount, '', '', '', ''],
+      'Transaction amount', 'Posted income', 'Posted expenses', 'Posted profit', 'FX results missing acquisition cost'],
+    [...context, 'All modules (distinct transactions)', '', report.totalCount, '', '', '', '',
+      report.fxCoverageUnavailable ? 'Unavailable' : (report.unmeasuredFxCount ?? '')],
     ...report.byCurrency.map(row => breakdown(row, 'All modules')),
     ...report.byModule.map(row => breakdown(row, row.moduleLabel))
   ];

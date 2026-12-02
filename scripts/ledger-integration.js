@@ -7,7 +7,7 @@ const mongoose=require('mongoose');
 const env=require('../src/config/env');
 const {verifyReplicaPrimary}=require('../src/config/mongoTopology');
 const {ensureTenantIndexes,branchModel,tenantUserModel,ledgerJournalModel,ledgerPostingModel,
-  ledgerAccountModel,auditEventModel}=require('../src/tenant/models');
+  ledgerAccountModel,auditEventModel,mobileTransactionModel}=require('../src/tenant/models');
 const ledger=require('../src/tenant/services/ledger.service');
 const {earnings}=require('../src/tenant/services/ownerReportEarnings.service');
 const {models:fundsModels}=require('../src/tenant/treasury/models');
@@ -98,6 +98,66 @@ async function verifyOwnerEarnings(conn,branchId,actorId) {
     {currency:'USD',incomeMinor:'50',expenseMinor:'0',netMinor:'50'}
   ]);
   assert.deepEqual(await earnings(conn,tenant,{branchId:id()},dateRange),{byModule:[],byCurrency:[]});
+
+  const fxDates={$gte:new Date('2025-10-02T00:00Z'),$lt:new Date('2025-11-01T00:00Z')};
+  const tradeDate=new Date('2025-10-07T12:00Z');
+  const usdProfitBatch=await batch('forex','FUNDED:'+id(),[{currency:'USD',amountMinor:'300',postedAt:tradeDate}]);
+  await batch('expenses','EXP:'+id(),[{currency:'USD',category:'expense',side:'debit',amountMinor:'500',postedAt:tradeDate}]);
+  const profitJournalIds=(await Batch.findById(usdProfitBatch).lean()).journalIds;
+  async function traded(snapshot, branch=branchId, overrides={}){
+    return Execution.create({
+      sourceType:'forex',action:'forex',sourceId:id(),sourceReference:'TRADE-'+id(),branchId:branch,
+      createdBy:actorId,idempotencyKey:crypto.randomUUID(),fingerprint,sourceFingerprint:fingerprint,
+      sourceSnapshot:{fromCurrency:'UGX',toCurrency:'USD',...snapshot},accounts:{},status:'posted_manual',
+      reviewedAt:tradeDate,journalIds:profitJournalIds,
+      evidenceReference:'TEST-'+id(),note:'Posted exchange for General reports fixture',
+      ...overrides
+    });
+  }
+  await traded({operation:'buy'});
+  await traded({operation:'sell',acquisitionCost:{amountMinor:'1000',reference:'COST-FIXTURE'}});
+  await traded({operation:'sell',toCurrency:'KES',targetMinor:'800',
+    acquisitionCost:{amountMinor:'800',reference:'BREAK-EVEN-FIXTURE'}});
+  await traded({operation:'sell'});
+  await traded({operation:'sell'},otherBranchId);
+  await traded({operation:'sell'},branchId,{status:'pending_review'});
+  await traded({currency:'UGX'},branchId,{sourceType:'money_transfer',action:'transfer_payout',
+    payoutFx:{targetCurrency:'USD',payoutMinor:'400',rateId:id(),rateDecimal:'0.0003',rateVersion:1,rateExpiresAt:fxDates.$lt}});
+  await require('../src/tenant/schemas/BankingInternalFx.schema').model(conn).create({
+    tenantId:tenant._id,branchId,createdBy:actorId,idempotencyKey:crypto.randomUUID(),evidenceReference:'BANK-FX-FIXTURE',
+    customerId:id(),sourceAccountId:id(),destinationAccountId:id(),sourceCurrency:'UGX',destinationCurrency:'USD',
+    sourceAmountMinor:'10000',destinationAmountMinor:'300',rateId:id(),rateSide:'sell',rateDecimal:'0.0003',
+    rateVersion:1,journalBatchId:usdProfitBatch,journalIds:profitJournalIds,postedAt:tradeDate
+  });
+  const voidedTransaction=id();
+  await mobileTransactionModel(conn).collection.insertOne({_id:voidedTransaction,status:'voided_internal'});
+  const MobileFx=require('../src/tenant/schemas/MomoFxSettlement').records(conn);
+  for(const mobileMoneyRecordId of [id(),voidedTransaction]){
+    await MobileFx.create({
+      tenantId:tenant._id,branchId,actorId,idempotencyKey:crypto.randomUUID(),providerReference:'PROVIDER-'+id(),
+      providerEvidenceId:'EVIDENCE-'+id(),network:'MTN',operation:'withdraw_provider_receive_cash',
+      walletAccountId:id(),cashAccountId:id(),providerCurrency:'UGX',cashCurrency:'USD',providerAmountMinor:'10000',
+      cashAmountMinor:'300',walletDeltaMinor:'10000',cashDeltaMinor:'-300',rateId:id(),rateVersion:1,rateSide:'buy',
+      rateDecimal:'0.0003',providerEvidenceKind:'operator_attested',providerSettlementState:'unverified',
+      cashConfirmedAt:tradeDate,journalBatchId:usdProfitBatch,mobileMoneyRecordId,settledAt:tradeDate
+    });
+  }
+  const coverage=await earnings(conn,tenant,{branchId},fxDates);
+  assert.equal(coverage.unmeasuredFxCount,4,'Count each unmeasured exchange once and exclude purchases, measured trades and voids');
+  assert.deepEqual(coverage.byCurrency,[
+    {currency:'USD',incomeMinor:'300',expenseMinor:'500',netMinor:'-200',unmeasuredFxCount:4},
+    {currency:'KES',incomeMinor:'0',expenseMinor:'0',netMinor:'0'}
+  ]);
+  assert.deepEqual(coverage.byModule.find(entry=>entry.moduleKey==='forex'),
+    {...row('forex','USD','300','0','300'),unmeasuredFxCount:4},'Linked modules also appear in Forex without duplicating the posted profit');
+  assert.deepEqual(coverage.byModule.find(entry=>entry.moduleKey==='mobile_money'),
+    {...row('mobile_money','USD',null,null,null),unmeasuredFxCount:1});
+  const forexOnly=await earnings(conn,tenant,{branchId},fxDates,{sourceModules:['forex']});
+  assert.equal(forexOnly.unmeasuredFxCount,1);
+  assert.deepEqual(forexOnly.byCurrency,[
+    {currency:'USD',incomeMinor:'300',expenseMinor:'0',netMinor:'300',unmeasuredFxCount:1},
+    {currency:'KES',incomeMinor:'0',expenseMinor:'0',netMinor:'0'}
+  ]);
 }
 
 async function main(){

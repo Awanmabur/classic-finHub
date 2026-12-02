@@ -12,8 +12,8 @@ const definitions=Object.freeze({
  banking_deposit:{module:'banking',permission:'banking.requests.create',role:['Tenant Owner','Banking Operator'],page:'/tenant/banking/deposit',action:'/tenant/banking/requests',operation:'deposit_request',title:'Deposit'},
  banking_withdrawal:{module:'banking',permission:'banking.requests.create',role:['Tenant Owner','Banking Operator'],page:'/tenant/banking/withdraw',action:'/tenant/banking/requests',operation:'withdrawal_request',title:'Withdraw'},
  banking_transfer:{module:'banking',permission:'banking.requests.create',role:['Tenant Owner','Banking Operator'],page:'/tenant/banking/transfer',action:'/tenant/banking/requests',operation:'transfer_request',title:'Account transfer'},
- forex_buy:{module:'forex',permission:'forex.quotes.create',role:['Tenant Owner','Forex Operator'],page:'/tenant/forex/buy',action:'/tenant/forex/quotes',operation:'buy',title:'Buy forex from customer'},
- forex_sell:{module:'forex',permission:'forex.quotes.create',role:['Tenant Owner','Forex Operator'],page:'/tenant/forex/sell',action:'/tenant/forex/quotes',operation:'sell',title:'Sell forex to customer'}
+ forex_buy:{module:'forex',permission:'forex.quotes.create',role:['Tenant Owner','Forex Operator'],page:'/tenant/forex/buy',action:'/tenant/forex/exchanges',operation:'buy',title:'Buy forex from customer'},
+ forex_sell:{module:'forex',permission:'forex.quotes.create',role:['Tenant Owner','Forex Operator'],page:'/tenant/forex/sell',action:'/tenant/forex/exchanges',operation:'sell',title:'Sell forex to customer'}
 });
 function definition(kind){const spec=Object.hasOwn(definitions,kind)?definitions[kind]:null;if(!spec)throw Object.assign(Error('This operation does not have a quick entry form.'),{status:404});return spec;}
 function authorize(tenant,actor,spec){
@@ -48,8 +48,9 @@ async function context(conn,tenant,actor,branch,kind,input={},options={}){
    return {references};})();
  }else{
   const forex=require('./forex.service');
-  choices=forex.entryRateChoices(conn,tenant,operatingActor,branch).then(rates=>({
-   ...rates,canPropose:forex.operator(actor)&&hasPermission(actor,'forex.rate_manage'),
+  choices=Promise.all([forex.entryRateChoices(conn,tenant,operatingActor,branch),
+   require('./fundedOperations.service').forexAccounts(conn,tenant,operatingActor,branch)]).then(([rates,forexAccounts])=>({
+   ...rates,forexAccounts,canPropose:forex.canSetRate(actor),
    rateDisplay:require('./forexRateUnits.service').display
   }));
  }

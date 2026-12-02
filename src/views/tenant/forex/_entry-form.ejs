@@ -1,16 +1,20 @@
 <% const formTime=Date.now(),operation=['buy','sell'].includes(data.workspaceOperation)?data.workspaceOperation:'quote';
+   const direct=operation!=='quote',accounts=data.forexAccounts||[];
+   const settlementAccounts=accounts.filter(account=>account.kind!=='forex_stock');
+   const kinds={wallet:'Wallet',cash:'Cash drawer',bank:'Bank',forex_stock:'Currency stock'};
    const bankCurrencies=(data.currencyChoices||(typeof currencyOptions==='undefined'?[{code:'UGX'},{code:'USD'},{code:'SSP'},{code:'KES'}]:currencyOptions)).map(option=>option.code);
    const label=code=>code==='KES'?'KSH':code;
    const rateName=operation==='buy'?'Buy':operation==='sell'?'Sell':'Exchange';
    const operatingCurrencies=operation==='quote'?[...new Set([...bankCurrencies,'EUR'])]:bankCurrencies;
    const enabled=r=>[r.fromCurrency,r.toCurrency].every(code=>operatingCurrencies.includes(code))&&(operation==='quote'||r.side===operation);
    const consideredRates=(data.formRates||data.rates||[]).filter(r=>r.status==='active'&&String(r.branchId)===currentBranchId&&enabled(r));
-   const unexpiredRates=consideredRates.filter(r=>new Date(r.expiresAt).getTime()>formTime+5*60000+1000);
+   const unexpiredRates=consideredRates.filter(r=>new Date(r.expiresAt).getTime()>formTime+(direct?0:5*60000+1000));
    const rateKey=r=>[r.fromCurrency,r.toCurrency,r.side||'quote'].join(':');
    const directRates=new Set(unexpiredRates.filter(r=>!r.sourceRateDecimal).map(rateKey));
    const availableRates=unexpiredRates.filter(r=>!r.sourceRateDecimal||!directRates.has(rateKey(r)));
    const expiredPairs=(data.expiredPairs||[]).filter(enabled);
-   const firstRate=availableRates[0];
+   const firstRate=(direct?availableRates.find(rate=>accounts.some(account=>account.currency===rate.fromCurrency)&&
+    settlementAccounts.some(account=>account.currency===rate.toCurrency)):null)||availableRates[0];
    const fallbackPair=consideredRates[0]||expiredPairs[0];
    const firstFrom=firstRate?.fromCurrency||fallbackPair?.fromCurrency||operatingCurrencies[0];
    const firstTo=firstRate?.toCurrency||fallbackPair?.toCurrency||operatingCurrencies.find(code=>code!==firstFrom);
@@ -21,7 +25,8 @@
     expired?rateName+' rate for '+label(firstFrom)+' → '+label(firstTo)+' has expired.':
     'No '+rateName+' rate is set for '+label(firstFrom)+' → '+label(firstTo)+' in this branch.';
    const initialMaxValidity=firstRate?Math.min(60,Math.max(5,Math.floor((new Date(firstRate.expiresAt).getTime()-formTime-1000)/60000))):60;
-   const initialValidity=Math.min(15,initialMaxValidity); %>
+   const initialValidity=Math.min(15,initialMaxValidity);
+   const firstFromAccounts=accounts.some(account=>account.currency===firstFrom),firstToAccounts=settlementAccounts.some(account=>account.currency===firstTo); %>
 <input type="hidden" name="originModule" value="forex">
 <div class="formSection"><div class="formSectionTitle">Customer and operation</div>
  <div class="row2"><label class="field">Operation<input class="control" value="<%= operation==='buy'?'Buy forex from customer':operation==='sell'?'Sell forex to customer':'Indicative quotation' %>" readonly></label><label class="field">Customer name<input name="customerLabel" class="control" minlength="2" maxlength="120" placeholder="Customer full name" required></label></div>
@@ -50,11 +55,36 @@
  </div>
  <input type="hidden" name="commission" value="0">
 </div>
-<p class="tiny">No extra Forex fee. The approved Buy/Sell rate determines the exchange amount. Profit requires a recorded acquisition-cost basis.</p>
-<details class="logicNote"><summary>Additional details</summary><div class="formSection"><div class="row2"><label class="field">ID / Passport No.<input class="control" name="identityDocument" maxlength="80" placeholder="Optional verification document"></label><label class="field">Settlement method<select class="control" name="settlementMethod"><% ['Cash','Bank settlement','Mobile money','Wallet balance'].forEach(method=>{ %><option><%= method %></option><% }) %></select></label></div>
+<% if(direct){ %>
+<div class="formSection"><div class="formSectionTitle">Money accounts</div>
+ <div class="row2">
+  <% [['foreignAccountId',operation==='buy'?'Receive foreign currency into':'Pay foreign currency from','from',firstFrom,accounts],
+      ['settlementAccountId',operation==='buy'?'Pay settlement currency from':'Receive settlement currency into','to',firstTo,settlementAccounts]].forEach(([name,title,leg,currency,choices])=>{
+       const matching=choices.filter(account=>account.currency===currency),defaults=matching.filter(account=>account.selectionKey||account.isDefault);
+       const selected=matching.length===1?matching[0]:defaults.length===1?defaults[0]:null; %>
+   <label class="field"><%= title %><select name="<%= name %>" class="control" data-forex-account="<%= leg %>" required>
+    <option value="">Choose a money account</option>
+    <% choices.forEach(account=>{ %><option value="<%= account._id %>" data-currency="<%= account.currency %>" data-default="<%= Boolean(account.selectionKey||account.isDefault) %>" <%= selected===account?'selected':'' %> <%= account.currency===currency?'':'hidden disabled' %>><%= account.name %> · <%= label(account.currency) %> · <%= kinds[account.kind] %></option><% }) %>
+   </select></label>
+  <% }) %>
+ </div>
+ <p class="tiny" data-forex-account-status role="status"><%= firstFromAccounts&&firstToAccounts?'':'Choose a pair with both money accounts ready. Cash drawers need an open Cash Day.' %></p>
+ <label class="field">Receipt or statement reference<input class="control" name="evidenceReference" minlength="5" maxlength="120" required></label>
+ <label class="cashCountConfirmation"><input type="checkbox" name="confirmFundsExchanged" value="yes" required><span>I checked the evidence and confirm that both currency movements are complete.</span></label>
+</div>
+ <% if(operation==='sell'&&typeof user!=='undefined'&&user.role==='Tenant Owner'){ %>
+ <details class="logicNote"><summary>Record acquisition cost for profit calculation</summary><div class="formSection">
+  <div class="row2">
+   <label class="field">Actual cost of currency sold (<span data-forex-cost-currency><%= label(firstTo) %></span>)<input class="control" name="acquisitionCost" inputmode="decimal" maxlength="21" placeholder="Optional"></label>
+   <label class="field">Cost evidence reference<input class="control" name="acquisitionCostEvidence" maxlength="120" placeholder="Invoice or purchase reference"></label>
+  </div>
+ </div></details>
+ <% } %>
+<% } %>
+<details class="logicNote"><summary>Additional details</summary><div class="formSection"><div class="row2"><label class="field">ID / Passport No.<input class="control" name="identityDocument" maxlength="80" placeholder="Optional verification document"></label><% if(!direct){ %><label class="field">Settlement method<select class="control" name="settlementMethod"><% ['Cash','Bank settlement','Mobile money','Wallet balance'].forEach(method=>{ %><option><%= method %></option><% }) %></select></label><% } %></div>
  <div class="row2"><label class="field">Rate source<input class="control" name="rateSource" maxlength="120" value="Internal rate board" placeholder="Internal rate board / market quote"></label><label class="field">External reference<input class="control" name="externalReference" maxlength="120" placeholder="Slip, receipt, or optional ref"></label></div>
  <label class="field">Note / narration<input name="note" class="control" maxlength="400" placeholder="Optional teller note"></label>
 </div></details>
-<div class="summary"><div class="sumRow"><span><%= operation==='sell'?'Customer pays':operation==='buy'?'Customer receives':'Quoted settlement' %></span><b data-forex-total>—</b></div><div class="sumRow"><span>Drawer effect</span><b>Finalize after cashier confirmation</b></div><div class="sumRow"><span>Reference</span><b class="mono"><%= data.idempotencyKey %></b></div></div>
-<input type="hidden" name="validMinutes" value="<%= initialValidity %>">
-<button type="submit" class="btn btnPrimary" data-forex-save <%= firstRate?'':'disabled' %>>Save <%= operation==='buy'?'buy':operation==='sell'?'sell':'exchange' %> quote</button>
+<div class="summary"><div class="sumRow"><span><%= operation==='sell'?'Customer pays':operation==='buy'?'Customer receives':'Quoted settlement' %></span><b data-forex-total>—</b></div></div>
+<% if(!direct){ %><input type="hidden" name="validMinutes" value="<%= initialValidity %>"><% } %>
+<button type="submit" class="btn btnPrimary" data-forex-save <%= firstRate&&(!direct||firstFromAccounts&&firstToAccounts)?'':'disabled' %>><%= direct?'Record exchange':'Save exchange quote' %></button>

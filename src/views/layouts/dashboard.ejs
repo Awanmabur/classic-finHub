@@ -42,7 +42,8 @@
        {kind:'expense',href:'/tenant/expenses',label:'Add expense',description:'Expense details and independent review',icon:'fa-receipt',permission:'expenses.create'},
        {kind:'approval',href:'/tenant/approvals',label:'Approval request',description:'Independent review',icon:'fa-user-shield',permission:'approvals.submit'}
      ].filter(option=>visiblePaths.has(option.href) && can(option.permission) &&
-       (!dashboardModules || dashboardModules.has(option.permission.split('.')[0])) &&
+       (!dashboardModules || (option.kind==='payout'&&typeof data.dashboardPayoutReady==='boolean'
+         ? data.dashboardPayoutReady : dashboardModules.has(option.permission.split('.')[0]))) &&
        (!option.roles || option.roles.includes(user.role))) : [];
      const assignedOperationBranch = typeof operationBranch === 'undefined' ? null : operationBranch;
      const availableCurrencies=typeof currencyOptions==='undefined'?[{code:'UGX',label:'UGX'},{code:'USD',label:'USD'},{code:'SSP',label:'SSP'},{code:'KES',label:'KSH'}]:currencyOptions;

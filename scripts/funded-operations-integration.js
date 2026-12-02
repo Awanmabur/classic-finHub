@@ -39,9 +39,9 @@ async function main(){
  const branch=await core.branchModel(conn).create({name:'Counted branch',code:'counted',currency:'UGX',createdBy:owner.id,updatedBy:owner.id});
  for(const actor of [owner,reviewer,auditor]){actor.branchId=String(branch._id);await core.tenantUserModel(conn).create({_id:actor.id,name:actor.name,email:`${actor.id}@example.invalid`,passwordHash:'scratch-not-a-real-password',role:actor.role,branchId:actor.branchId,allowedModules:moduleKeys,status:'active',mfaEnabledAt:new Date(),authVersion:0});}
  const shift=await cash.open(conn,tenant,owner,{openingCash:'1000000'});await cash.decideOpening(conn,tenant,reviewer,shift._id,{decision:'approve',note:'Independent opening cash physically counted and checked'});
- async function opened(code,kind,currency,actualBalance){
-  const account=await treasury.createAccount(conn,tenant,owner,{code,name:`Verified ${code}`,kind,currency,operatorId:kind==='cash'?owner.id:undefined,isDefault:true});
-  const result=await treasury.requestObservation(conn,tenant,owner,account._id,{kind:'opening',actualBalance,observedAt:new Date(Date.now()-1000).toISOString(),evidenceType:({cash:'cash_count',forex_stock:'stock_count',transfer_clearing:'transfer_register',bank:'bank_statement'})[kind],evidenceReference:`OPEN-${code}-${nonce}`,note:'Original actual balance evidence independently counted and recorded',idempotencyKey:crypto.randomUUID()});
+ async function opened(code,kind,currency,actualBalance,options={}){
+  const account=await treasury.createAccount(conn,tenant,owner,{code,name:`Verified ${code}`,kind,currency,operatorId:kind==='cash'?owner.id:undefined,isDefault:true,...options});
+  const result=await treasury.requestObservation(conn,tenant,owner,account._id,{kind:'opening',actualBalance,observedAt:new Date(Date.now()-1000).toISOString(),evidenceType:({cash:'cash_count',forex_stock:'stock_count',transfer_clearing:'transfer_register',bank:'bank_statement',wallet:'provider_statement'})[kind],evidenceReference:`OPEN-${code}-${nonce}`,note:'Original actual balance evidence independently counted and recorded',idempotencyKey:crypto.randomUUID()});
   await treasury.reviewObservation(conn,tenant,reviewer,result.observation._id,{decision:'approve',note:'Independent actual balance evidence checked against the opening declaration'});return treasuryModels(conn).account.findById(account._id).lean();
  }
  const cashFund=await opened('CASH_MAIN','cash','UGX','1000000'),stock=await opened('USD_STOCK','forex_stock','USD','1000.00'),clearing=await opened('TRANSFER_PAYABLE','transfer_clearing','UGX','0');
@@ -507,6 +507,26 @@ async function main(){
  assert.equal(reversePosted.record.rateSourceDecimal,sellRate.rateDecimal);
  assert.equal(await customerBook(accountA),2500n);
  assert.equal(await customerBook(usdAccount),68n);
+ const foreignWallet=await opened('DIRECT_FX_USD','wallet','USD','100.00',{network:'mGURUSH'});
+ const settlementWallet=await opened('DIRECT_FX_UGX','wallet','UGX','100000',{network:'MTN'});
+ const exchange={operation:'buy',rateId:String(rate._id),customerLabel:'Wallet Forex Customer',amount:'10',
+  foreignAccountId:String(foreignWallet._id),settlementAccountId:String(settlementWallet._id),
+  ...requestData({confirmFundsExchanged:'yes'})};
+ const {execution:directForex,source:postedForex}=await funded.recordForex(conn,tenant,owner,exchange);
+ assert.equal(directForex.status,'posted_manual');
+ assert.equal(postedForex.status,'posted_manual');
+ assert.equal(directForex.reviewedBy,null,'selected wallets post immediately after cashier confirmation');
+ assert.equal(postedForex.capture.settlementMethod,'Wallet balance');
+ assert.equal(await book(foreignWallet),11000n);
+ assert.equal(await book(settlementWallet),63000n);
+ assert.equal((await funded.recordForex(conn,tenant,owner,exchange)).duplicate,true);
+ await assert.rejects(funded.recordForex(conn,tenant,owner,{...exchange,amount:'11'}),{status:409});
+ const badWalletExchange={...exchange,idempotencyKey:crypto.randomUUID(),amount:'1000'};
+ await assert.rejects(funded.recordForex(conn,tenant,owner,badWalletExchange),error=>error.status===409&&/Insufficient UGX/.test(error.message));
+ assert.equal(await core.forexQuoteModel(conn).countDocuments({idempotencyKey:badWalletExchange.idempotencyKey}),0);
+ assert.equal(await fundedModel.models(conn).execution.countDocuments({idempotencyKey:badWalletExchange.idempotencyKey}),0);
+ assert.equal(await book(foreignWallet),11000n,'rejected exchange must leave both wallet balances and activity intact');
+ assert.equal(await book(settlementWallet),63000n);
  for(const ccy of ['UGX','USD'])assert.equal((await ledger.trialBalance(conn,{branchId:String(branch._id),currency:ccy})).balanced,true);
  const logs=JSON.stringify(await core.auditEventModel(conn).find({}).lean());assert(!logs.includes(revealed.pin),'audit must never contain payout PIN');
  console.log('PASS: atomic customer deposits, native-currency finance, standalone Forex, direct and reciprocal Banking FX, reciprocal PIN-verified remittance payout, correct cross-module reports, idempotency, rollback, journal integrity and tenant/role isolation.');

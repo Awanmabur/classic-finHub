@@ -42,7 +42,8 @@ function sourceSnapshot(type,source){
   const fee=require('./operationCapture.service').commissionMinor(source.capture||{},source.toCurrency);
   return {...base,operation:source.operation,originModule:source.originModule||'forex',
    originRecordId:source.originRecordId?String(source.originRecordId):null,
-   fromCurrency:source.fromCurrency,toCurrency:source.toCurrency,sourceMinor:minor(source.sourceMinor),targetMinor:minor(source.targetMinor),feeMinor:String(fee),settlementMethod:source.capture?.settlementMethod||'Cash',rateId:id(source.rateId),rateDecimal:String(source.rateDecimal)};
+   fromCurrency:source.fromCurrency,toCurrency:source.toCurrency,sourceMinor:minor(source.sourceMinor),targetMinor:minor(source.targetMinor),feeMinor:String(fee),settlementMethod:source.capture?.settlementMethod||'Cash',rateId:id(source.rateId),rateDecimal:String(source.rateDecimal),
+   ...(source.acquisitionCost?{acquisitionCost:{amountMinor:minor(source.acquisitionCost.amountMinor),reference:text(source.acquisitionCost.reference,'acquisition cost evidence',5,120)}}:{})};
  }
  if(!currencyCodes.includes(source.currency))throw fail('Unsupported manual financial currency',409);
  if(type==='banking'){
@@ -70,7 +71,7 @@ function payoutLookup(input={}){
 function transferMessage(source,branch,payoutPin){
  const amount=require('./mobileMoney.service').formatMoneyMinor(source.amountMinor,source.currency);
  // This immutable message is encrypted in its own outbox, never audit metadata.
- return `ClassicFin Hub transfer ${source.reference}. Amount ${amount}. Sender ${source.sender.name}, ${source.sender.phone}. Payout PIN ${payoutPin}. Collect at ${source.destinationBranchName||branch.name} with this PIN, sender phone and your ID. Keep the PIN private. Cash payout requires teller verification.`;
+ return `ClassicFin Hub transfer ${source.reference}. Amount ${amount}. Sender ${source.sender.name}, ${source.sender.phone}. Payout PIN ${payoutPin}. Collect at ${source.destinationBranchName||branch.name} with this PIN, sender phone and your ID. Keep the PIN private.`;
 }
 async function context(conn,tenant,actor,type,requiredPermission=null,session=null){
  definition(type);
@@ -91,11 +92,28 @@ async function prepareIndexes(conn){await Promise.all([models.ensureTenantIndexe
 async function transaction(conn,work){const session=await conn.startSession();try{let result;await session.withTransaction(async()=>{result=await work(session);});return result;}finally{await session.endSession();}}
 function formInput(input={}){if(!UUID.test(String(input.idempotencyKey||'')))throw fail('Reload the form to obtain a new request reference');return {idempotencyKey:input.idempotencyKey,evidenceReference:text(input.evidenceReference,'counted cash / statement reference',5,120),note:text(input.note,'manual movement explanation',12,400)};}
 function paymentKind(method){return ['Cash','Cash payment'].includes(method)?'cash':['Mobile Money','Mobile money','Wallet Balance','Wallet balance'].includes(method)?'wallet':'bank';}
+const forexSettlementMethods=Object.freeze({cash:'Cash',bank:'Bank settlement',wallet:'Wallet balance'});
+const forexForeignKinds=['forex_stock',...Object.keys(forexSettlementMethods)];
 function arrayAccounts(result){return Array.isArray(result)?result:(result?.accounts||result?.items||[]);}
 function selectableAccount(account,actorId){return account.status==='active'&&account.openingBalanceMinor!=null&&Boolean(account.openingApprovedAt)&&account.reconciliationState==='matched'&&
  (!account.operatorId||String(account.operatorId)===String(actorId))&&(account.kind!=='cash'||String(account.operatorId||'')===String(actorId));}
 async function availableAccounts(conn,tenant,actor,branchId,type,{currency=null,session=null}={}){
- return arrayAccounts(await treasury().findOperatingAccounts(conn,tenant,actor,{branchId:String(branchId),moduleKey:type,currency},session)).filter(account=>selectableAccount(account,actor.id));
+ const operatingActor=require('./branchView.service').withoutReadView(actor);
+ return arrayAccounts(await treasury().findOperatingAccounts(conn,tenant,operatingActor,{branchId:String(branchId),moduleKey:type,currency},session)).filter(account=>selectableAccount(account,actor.id));
+}
+async function forexAccounts(conn,tenant,actor,branch,{session=null}={}){
+ if(!branch||!hasPermission(actor,'treasury.view')||!hasPermission(actor,'treasury.observe'))return [];
+ const accounts=(await availableAccounts(conn,tenant,actor,branch._id,'forex',{session})).filter(account=>
+  forexForeignKinds.includes(account.kind)&&branchCurrency.supports(branch,account.currency));
+ return withOpenCashDrawers(conn,actor,branch._id,accounts,session);
+}
+async function withOpenCashDrawers(conn,actor,branchId,accounts,session=null){
+ const cashCurrencies=[...new Set(accounts.filter(account=>account.kind==='cash').map(account=>account.currency))];
+ if(!cashCurrencies.length)return accounts;
+ const shifts=await models.cashSessionModel(conn).find({branchId,operatorId:actor.id,currency:{$in:cashCurrencies},
+  status:'open',openingVerifiedAt:{$ne:null}}).select('currency treasuryAccountId').session(session).lean();
+ return accounts.filter(account=>account.kind!=='cash'||shifts.some(shift=>shift.currency===account.currency&&
+  (!shift.treasuryAccountId||String(shift.treasuryAccountId)===String(account._id))));
 }
 function choose(accounts,submitted,{kind,currency,actorId,label}){
  const candidates=accounts.filter(account=>account.kind===kind&&account.currency===currency&&selectableAccount(account,actorId));
@@ -120,7 +138,12 @@ async function selectedAccounts(conn,authorization,snapshot,input,action,session
  const chooseAccount=(submitted,kind,currency,label)=>choose(accounts,submitted,{kind,currency,actorId:authorization.actor.id,label});
  const result=movementAccounts();
  if(action==='forex'){
-  result.foreignAccountId=chooseAccount(input.foreignAccountId,'forex_stock',snapshot.fromCurrency,`${snapshot.fromCurrency} foreign-currency stock`);
+  if(input.foreignAccountId){
+   const selected=id(input.foreignAccountId);
+   if(!accounts.some(account=>String(account._id)===selected&&account.currency===snapshot.fromCurrency&&forexForeignKinds.includes(account.kind)))
+    throw fail(`Choose an opened ${snapshot.fromCurrency} foreign currency account in your operating branch`,409);
+   result.foreignAccountId=selected;
+  }else result.foreignAccountId=chooseAccount(null,'forex_stock',snapshot.fromCurrency,`${snapshot.fromCurrency} foreign-currency stock`);
   result.settlementAccountId=chooseAccount(input.settlementAccountId,paymentKind(snapshot.settlementMethod),snapshot.toCurrency,`${snapshot.toCurrency} settlement balance`);
  }else if(action==='banking'&&snapshot.kind!=='transfer_request')result.cashAccountId=chooseAccount(input.cashAccountId,paymentKind(snapshot.paymentChannel),snapshot.currency,'the counted cash or settlement balance');
  else if(action==='transfer_collect'){
@@ -169,7 +192,9 @@ async function request(conn,tenant,actor,type,sourceId,input={}, {session=null}=
  // remains identifiable after the cash shift closes or the account is held.
  const accounts=session&&prior&&type==='banking'&&snapshot.kind==='deposit_request'&&input.cashAccountId
   ?movementAccounts(id(input.cashAccountId))
-  :await selectedAccounts(conn,current,snapshot,input,action,session);
+  :session&&prior&&type==='forex'&&input.foreignAccountId&&input.settlementAccountId
+   ?{...movementAccounts(),foreignAccountId:id(input.foreignAccountId),settlementAccountId:id(input.settlementAccountId)}
+   :await selectedAccounts(conn,current,snapshot,input,action,session);
  const canonical={sourceType:type,sourceId:id(sourceId),action,branchId:String(branch._id),createdBy:current.actor.id,accounts,...v};
  const fingerprint=hash(canonical);
  if(prior){if(prior.fingerprint!==fingerprint)throw fail('Request reference reused with different financial details',409);return {execution:prior,duplicate:true};}
@@ -230,7 +255,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
  // callers cannot select this mode; ordinary banking and transfer reviews
  // retain independent approval.
  const directForex=options.mode==='forex_cashier_confirmed';
- const directPayout=options.mode==='pin_verified_cash_payout';
+ const directPayout=options.mode==='pin_verified_payout';
  const directCashier=options.mode==='cashier_confirmed_collection_or_banking';
  const directFinal=directForex||directPayout||directCashier;
  const ownerResolution=options.mode==='tenant_owner_reconciliation';
@@ -254,9 +279,9 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
   if(initial.sourceType!=='money_transfer'||initial.action!=='transfer_payout'||
     !['Tenant Owner','Branch Manager','Money Transfer Operator'].includes(current.actor.role)||
     String(initial.createdBy)!==String(current.actor.id)||
-    input.confirmCashPaid!=='yes'||input.confirmRecipientVerified!=='yes'||
+    !confirmedPayout(initial.payoutAccountKind,input)||
     !initial.verificationInfo?.receiverNameCheck||!initial.verificationInfo?.identityDocument)
-   throw fail('A PIN-verified cashier must confirm the actual cash payment and recipient identity before final posting',403);
+   throw fail('A PIN-verified cashier must confirm the actual payout and recipient identity before final posting',403);
  }else if(directCashier){
   const isBanking=initial.sourceType==='banking'&&initial.action==='banking';
   const isCollection=initial.sourceType==='money_transfer'&&initial.action==='transfer_collect';
@@ -272,7 +297,8 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
   const authorization=await auth.fenceAction(conn,session,actor,current.tenant,initial.sourceType,reviewPermission);
   if((ownerResolution||customerDeposit)&&(!hasModuleForUser(authorization.tenant,authorization.actor,'accounts')||
     !hasPermission(authorization.actor,'accounts.view')))throw fail('Customer Accounts access is required for internal banking',403);
-  if(!await models.tenantUserModel(conn).exists({_id:actor.id,status:'active',...(require('../../config/mfaPolicy').enabled()?{mfaEnabledAt:{$ne:null}}:{})}).session(session))throw fail('Authenticator enrollment is required for manual financial review',403);
+  const requiresMfa=require('../../config/mfaPolicy').enabled()&&(!directForex||require('../../config/roles').requiresTenantMfa(authorization.actor.role));
+  if(!await models.tenantUserModel(conn).exists({_id:actor.id,status:'active',...(requiresMfa?{mfaEnabledAt:{$ne:null}}:{})}).session(session))throw fail('Authenticator enrollment is required for manual financial review',403);
   const execution=await Execution.findOneAndUpdate({_id:initial._id,status:'pending_review',
    ...(ownerResolution?{}:directFinal?{createdBy:actor.id}:{createdBy:{$ne:actor.id}}),...scope(authorization.actor)},{$inc:{revision:1}},{new:true,session}).lean();
   if(!execution){
@@ -307,6 +333,9 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
    const collection=await Execution.findOne({_id:execution.collectionExecutionId,action:'transfer_collect',status:'posted_manual',sourceId:execution.sourceId}).session(session).lean();
    if(!collection||String(source.manualCollectionExecutionId)!==String(collection._id))throw fail('Collected transfer funds are unavailable or already paid out',409);
    collectionForFx=collection;
+   const receivingAccount=await treasury().models(conn).account.findById(execution.accounts.payoutAccountId).session(session).lean();
+   if(!receivingAccount||receivingAccount.kind!==(execution.payoutAccountKind||'cash'))
+    throw fail('The payout account no longer matches the recorded method',409);
    if(execution.payoutFx){
     if(!hasModuleForUser(authorization.tenant,authorization.actor,'forex')||
       !hasPermission(authorization.actor,'forex.view'))
@@ -315,7 +344,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
     if(!payoutActor||!hasModuleForUser(authorization.tenant,payoutActor,'forex'))
      throw fail('The payout cashier no longer has Forex entitlement',403);
     branchCurrency.resolve(branch,execution.payoutFx.targetCurrency);
-   }else if((await treasury().models(conn).account.findById(execution.accounts.payoutAccountId).session(session).lean())?.currency!==snapshot.currency)
+   }else if(receivingAccount.currency!==snapshot.currency)
     throw fail('Payout currency differs from the collected transfer but has no locked Forex rate',409);
    plan={legs:[{accountId:execution.accounts.clearingAccountId,deltaMinor:'-'+snapshot.amountMinor},
     {accountId:execution.accounts.payoutAccountId,deltaMinor:'-'+(execution.payoutFx?String(execution.payoutFx.payoutMinor):snapshot.amountMinor)}],ledgerLines:[]};
@@ -325,6 +354,8 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
    if(snapshot.kind!=='deposit_request'&&await customerBalance(conn,session,original.ledger._id,execution.branchId,snapshot.currency)<BigInt(snapshot.amountMinor)+BigInt(snapshot.feeMinor||'0'))throw fail('Insufficient posted customer account balance including charges',409);
    plan=economicPlan(snapshot,execution.accounts,{sourceLiabilityId:String(original.ledger._id),destinationLiabilityId:destination?String(destination.ledger._id):null,feeIncomeId:await feeAccount(conn,session,authorization,snapshot,execution)});
   }else plan=economicPlan(snapshot,execution.accounts,{feeIncomeId:await feeAccount(conn,session,authorization,snapshot,execution)});
+  if(execution.sourceType==='forex'&&snapshot.acquisitionCost)
+   plan.ledgerLines.push(...await require('./forexAcquisitionCost.service').ledgerLines(conn,session,authorization,snapshot));
   const posting=execution.action==='transfer_payout'&&execution.payoutFx?
    await treasury().postCrossCurrencyTransferPayout(conn,session,authorization,execution,source,collectionForFx,{cashierFinal:directPayout}):
    execution.action==='transfer_payout'&&String(source.destinationBranchId||source.branchId)!==String(source.branchId)?
@@ -336,7 +367,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
    });
   const changes={status:'posted_manual',reviewedBy:directFinal?null:actor.id,reviewedAt:new Date(),
    reviewNote:directForex?'Cashier attested actual custody and checked evidence; independent review not claimed':
-    directPayout?'PIN-verified cashier confirmed actual beneficiary ID and cash payout; independent review not claimed':
+    directPayout?'PIN-verified cashier confirmed actual beneficiary identity and payout':
     directCashier?'Cashier attested completed funds or internal account movement; independent review not claimed':note,
    journalIds:posting.journalIds||[]};
   if(execution.action==='transfer_collect'){
@@ -503,8 +534,9 @@ async function payoutContext(conn,tenant,actor,state){
  const collection=await fundedModels(conn).execution.findOne({_id:verification.collectionExecutionId,status:'posted_manual'}).lean();
  const source=collection?await models.transferOrderModel(conn).findOne({_id:collection.sourceId,status:'collected_manual'}).lean():null;
  if(!source)return {verification:null,idempotencyKey:crypto.randomUUID()};
- const available=(await availableAccounts(conn,current.tenant,current.actor,verification.branchId,'money_transfer'))
-  .filter(account=>account.kind==='cash'&&String(account.operatorId)===String(actor.id)&&branchCurrency.supports(branch,account.currency));
+ const candidates=(await availableAccounts(conn,current.tenant,current.actor,verification.branchId,'money_transfer'))
+  .filter(account=>['cash','wallet'].includes(account.kind)&&branchCurrency.supports(branch,account.currency));
+ const available=await withOpenCashDrawers(conn,current.actor,branch._id,candidates);
  const canFx=hasModuleForUser(current.tenant,current.actor,'forex')&&hasPermission(current.actor,'forex.quotes.create');
  const foreignCurrencies=[...new Set(available.map(account=>account.currency))].filter(currency=>currency!==source.currency);
  const fxRates=[],rateIssues=[];
@@ -518,7 +550,7 @@ async function payoutContext(conn,tenant,actor,state){
    else rateIssues.push(exchangeRates.problem(status,direction).message);
   }
  }else if(foreignCurrencies.length){
-  rateIssues.push('Use a '+currencyLabel(source.currency)+' drawer or ask the owner for Forex access before paying in a different currency.');
+  rateIssues.push('Use a '+currencyLabel(source.currency)+' payout account or ask the owner for Forex access before paying in a different currency.');
  }
  const format=require('./mobileMoney.service').formatMoneyMinor;
  const amount=BigInt(String(source.amountMinor));
@@ -533,10 +565,15 @@ async function payoutContext(conn,tenant,actor,state){
    amountIssues.add('The converted payout in '+currencyLabel(account.currency)+' is outside the supported amount range.');
    return [];
   }
+  if(BigInt(String(account.bookBalanceMinor))<payoutMinor){
+   amountIssues.add('Insufficient funds in '+account.name+'.');
+   return [];
+  }
   return [{...account,payoutAmount:format(payoutMinor,account.currency).replace(/^KES /,'KSH '),
    ...(rate?{rateChoice:payoutRateChoice(rate),rateExpiresAt:new Date(rate.expiresAt).getTime(),
     ratePair:currencyLabel(source.currency)+' → '+currencyLabel(account.currency)}:{})}];
  });
+ if(!payoutAccounts.length&&candidates.length>available.length)amountIssues.add('Open Cash Day to use your cash drawer.');
  return {verification,collection,source,payoutAccounts,fxRates,rateIssues:[...rateIssues,...amountIssues],payoutRateWindowMs,
   verificationToken:state.token,idempotencyKey:crypto.randomUUID()};
 }
@@ -544,11 +581,16 @@ function payoutRateDirection(branchId,fromCurrency,toCurrency){
  return {branchId,fromCurrency,toCurrency,side:'buy',minRemainingMs:payoutRateWindowMs};
 }
 function payoutRateChoice(rate){return `${rate._id}:${rate.revision}:${rate.rateDecimal}`;}
-async function requestPayout(conn,tenant,actor,input={}){
+function confirmedPayout(kind,input){
+ return input.confirmRecipientVerified==='yes'&&
+  (input.confirmPayoutCompleted==='yes'||kind!=='wallet'&&input.confirmCashPaid==='yes');
+}
+async function requestPayout(conn,tenant,actor,input={}, {cashierConfirmed=false}={}){
  const v=formInput(input),current=await context(conn,tenant,actor,'money_transfer','money_transfer.payout');await prepareIndexes(conn);
  const Execution=fundedModels(conn).execution,tokenHash=pin.tokenHash(input.verificationToken);
  const prior=await Execution.findOne({idempotencyKey:v.idempotencyKey,createdBy:actor.id,action:'transfer_payout',...scope(current.actor)}).select('+verificationDigest').lean();
- if(prior){if(prior.evidenceReference!==v.evidenceReference||prior.note!==v.note||prior.verificationDigest!==tokenHash||
+ if(prior){if(cashierConfirmed&&!confirmedPayout(prior.payoutAccountKind,input))throw fail('Confirm the verified payout before recording it',403);
+  if(prior.evidenceReference!==v.evidenceReference||prior.note!==v.note||prior.verificationDigest!==tokenHash||
   (input.payoutAccountId&&String(prior.accounts.payoutAccountId)!==id(input.payoutAccountId))||
   (prior.payoutFx?`${prior.payoutFx.rateId}:${prior.payoutFx.rateVersion}:${prior.payoutFx.rateDecimal}`:'')!==String(input.rateChoice||''))
   throw fail('Payout request reference was reused with changed details',409);return {execution:prior,duplicate:true,sameBranch:String(prior.sourceSnapshot?.branchId)===String(prior.branchId)};}
@@ -563,11 +605,15 @@ async function requestPayout(conn,tenant,actor,input={}){
   assertBranchCurrencies(branch,sourceSnapshot('money_transfer',source));
   if(!verification.receiverNameCheck||!verification.identityDocument)
    throw fail('Verify the recipient full name and identity reference before initiating payout',403);
-  const snapshot=sourceSnapshot('money_transfer',source),available=await availableAccounts(conn,authorization.tenant,authorization.actor,branch._id,'money_transfer');
-  const selected=available.find(a=>String(a._id)===id(input.payoutAccountId));
-  if(!selected||selected.kind!=='cash')throw fail('Select your actual independently opened cash payout drawer',409);
+  const snapshot=sourceSnapshot('money_transfer',source),available=await availableAccounts(conn,authorization.tenant,authorization.actor,branch._id,'money_transfer',{session});
+  const selectedId=id(input.payoutAccountId),selected=available.find(a=>String(a._id)===selectedId);
+  if(!selected||!['cash','wallet'].includes(selected.kind))throw fail('Select the actual reconciled cash drawer or wallet used for the payout',409);
+  if(!(await withOpenCashDrawers(conn,authorization.actor,branch._id,[selected],session)).length)
+   throw fail('Open Cash Day to use your cash drawer for this payout',409);
+  if((cashierConfirmed||selected.kind==='wallet')&&!confirmedPayout(selected.kind,input))
+   throw fail('Confirm the actual payout from the selected account and verify the recipient',403);
   const accounts={clearingAccountId:String(collection.accounts.clearingAccountId),
-   payoutAccountId:choose(available,input.payoutAccountId,{kind:'cash',currency:selected.currency,actorId:actor.id,label:'the verified payout cash drawer'})};
+   payoutAccountId:selectedId};
   let payoutFx=null;
   if(selected.currency!==snapshot.currency){
    if(!hasModuleForUser(authorization.tenant,authorization.actor,'forex')||
@@ -583,15 +629,21 @@ async function requestPayout(conn,tenant,actor,input={}){
     rateDecimal:rate.rateDecimal,rateVersion:rate.revision,rateExpiresAt:rate.expiresAt,
     ...(rate.reciprocal?{rateSourceDecimal:rate.sourceRateDecimal}:{})};
   }else if(input.rateChoice)throw fail('A same-currency payout does not require a Forex conversion',400);
+  if(BigInt(String(selected.bookBalanceMinor))<BigInt(payoutFx?.payoutMinor||snapshot.amountMinor))
+   throw fail('Insufficient funds in the selected payout account',409);
   const canonical={sourceType:'money_transfer',sourceId:String(source._id),sourceReference:source.reference,
-   action:'transfer_payout',branchId:String(branch._id),createdBy:actor.id,accounts,
+   action:'transfer_payout',branchId:String(branch._id),createdBy:actor.id,accounts,payoutAccountKind:selected.kind,
    collectionExecutionId:String(collection._id),payoutFx,...v};
   const [execution]=await Execution.create([{...canonical,fingerprint:hash(canonical),sourceFingerprint:hash(snapshot),sourceSnapshot:snapshot,
    verificationDigest:tokenHash,verificationInfo:{receiverNameCheck:verification.receiverNameCheck,identityDocument:verification.identityDocument},
    activeKey:`money_transfer:${source._id}:transfer_payout`}],{session});
   await audit(conn,session,authorization.actor,execution,'payout.requested');
   return {execution,duplicate:false,sameBranch:String(source.branchId)===String(branch._id)};
- });}catch(error){if(error.code===11000)throw fail('A payout is already pending or posted for this transfer',409);throw error;}
+ });}catch(error){
+  if(error.code===11000&&error.keyPattern?.evidenceReference)throw fail('That payout reference is already recorded for this wallet',409);
+  if(error.code===11000)throw fail('A payout is already pending or posted for this transfer',409);
+  throw error;
+ }
 }
 async function finalizePayout(conn,tenant,actor,executionId,confirmation={}){
  const execution=await fundedModels(conn).execution.findById(id(executionId)).lean();
@@ -600,9 +652,10 @@ async function finalizePayout(conn,tenant,actor,executionId,confirmation={}){
  if(String(execution.createdBy)!==String(actor.id))throw fail('Payout is outside your originating-cashier scope',403);
  if(execution.status==='posted_manual')return {execution,duplicate:true};
  return review(conn,tenant,actor,executionId,{
-  decision:'approve',note:'Verified beneficiary PIN, identity and actually handed-over native-currency cash',
-  confirmCashPaid:confirmation.confirmCashPaid,confirmRecipientVerified:confirmation.confirmRecipientVerified
- },{mode:'pin_verified_cash_payout'});
+  decision:'approve',note:'Verified beneficiary PIN, identity and completed payout from the selected account',
+  confirmCashPaid:confirmation.confirmCashPaid,confirmPayoutCompleted:confirmation.confirmPayoutCompleted,
+  confirmRecipientVerified:confirmation.confirmRecipientVerified
+ },{mode:'pin_verified_payout'});
 }
 async function finalizeCashier(conn,tenant,actor,executionId,confirmation={}, {session=null,customerDeposit=false}={}){
  const execution=await fundedModels(conn).execution.findById(id(executionId)).session(session).lean();
@@ -617,17 +670,58 @@ async function finalizeCashier(conn,tenant,actor,executionId,confirmation={}, {s
   confirmFinalMovement:confirmation.confirmFinalMovement
  },{mode:'cashier_confirmed_collection_or_banking',session,customerDeposit});
 }
-async function finalizeForex(conn,tenant,actor,executionId,confirmation={}){
- const execution=await fundedModels(conn).execution.findById(id(executionId)).lean();
+async function finalizeForex(conn,tenant,actor,executionId,confirmation={}, {session=null}={}){
+ const execution=await fundedModels(conn).execution.findById(id(executionId)).session(session).lean();
  if(!execution||execution.sourceType!=='forex')throw fail('Forex movement not found',404);
  if(execution.status==='posted_manual'){
   if(String(execution.createdBy)!==String(actor.id))throw fail('Forex movement outside your scope',403);
   return {execution,duplicate:true};
  }
  return review(conn,tenant,actor,executionId,{
-  decision:'approve',note:'Cashier verified both physical currency legs against the recorded evidence',
+  decision:'approve',note:'Cashier verified both currency movements against the recorded evidence',
   confirmFundsExchanged:confirmation.confirmFundsExchanged,
   confirmEvidenceChecked:confirmation.confirmEvidenceChecked
- },{mode:'forex_cashier_confirmed'});
+ },{mode:'forex_cashier_confirmed',session});
 }
-module.exports={finalizePayout,finalizeForex,finalizeCashier,sourceMatches,payoutLookup,transferMessage,retrySms,definitions,definition,sourceSnapshot,economicPlan,context,prepare,request,review,resolveByOwner,list,detail,revealPin,checkPayout,payoutContext,requestPayout,prepareIndexes,availableAccounts,fail,minor,paymentKind,choose};
+async function recordForex(conn,tenant,actor,input={}){
+ if(!['buy','sell'].includes(input.operation))throw fail('Choose whether to buy or sell the foreign currency');
+ if(input.confirmFundsExchanged!=='yes')throw fail('Confirm both actual currency movements and check the evidence before recording');
+ const foreignAccountId=id(input.foreignAccountId),settlementAccountId=id(input.settlementAccountId);
+ if(foreignAccountId===settlementAccountId)throw fail('Choose different accounts for the two currencies');
+ const postingInput={...formInput({...input,note:'Actual currency exchange confirmed with recorded evidence'}),foreignAccountId,settlementAccountId};
+ await prepareIndexes(conn);
+ const post=()=>transaction(conn,async session=>{
+  const current=await context(conn,tenant,actor,'forex','forex.quotes.create',session);
+  const Branch={findOne:query=>models.branchModel(conn).findOne(query).session(session),find:query=>models.branchModel(conn).find(query).session(session)};
+  const branch=await resolveTransactionBranch(conn,current.actor,{}, {Branch});
+  const prior=await fundedModels(conn).execution.findOne({idempotencyKey:postingInput.idempotencyKey}).session(session).lean();
+  let settlementMethod;
+  if(prior){
+   if(prior.sourceType!=='forex'||String(prior.createdBy)!==current.actor.id||String(prior.branchId)!==String(branch._id)||
+    String(prior.accounts.foreignAccountId)!==foreignAccountId||String(prior.accounts.settlementAccountId)!==settlementAccountId)
+    throw fail('Request reference reused with different financial details',409);
+   settlementMethod=prior.sourceSnapshot.settlementMethod;
+  }else{
+   const accounts=await forexAccounts(conn,current.tenant,current.actor,branch,{session});
+   const settlement=accounts.find(account=>String(account._id)===settlementAccountId);
+   settlementMethod=forexSettlementMethods[settlement?.kind];
+   if(!settlementMethod||!accounts.some(account=>String(account._id)===foreignAccountId))
+    throw fail('Choose reconciled accounts in your operating branch. Cash drawers need an open Cash Day.',409);
+  }
+  const {quote}=await require('./forex.service').createQuote(conn,current.tenant,current.actor,{
+   ...input,idempotencyKey:postingInput.idempotencyKey,settlementMethod
+  },{session,directTrade:true});
+  const result=await request(conn,current.tenant,current.actor,'forex',quote._id,postingInput,{session});
+  if(result.execution.status==='posted_manual')return {...result,source:quote};
+  return finalizeForex(conn,current.tenant,current.actor,result.execution._id,
+   {confirmFundsExchanged:'yes',confirmEvidenceChecked:'yes'},{session});
+ });
+ try{return await post();}catch(error){
+  if(error.code!==11000)throw error;
+  try{return await post();}catch(retryError){
+   if(retryError.code===11000)throw fail('Request reference already used',409);
+   throw retryError;
+  }
+ }
+}
+module.exports={finalizePayout,finalizeForex,recordForex,forexAccounts,finalizeCashier,sourceMatches,payoutLookup,transferMessage,retrySms,definitions,definition,sourceSnapshot,economicPlan,context,prepare,request,review,resolveByOwner,list,detail,revealPin,checkPayout,payoutContext,requestPayout,prepareIndexes,availableAccounts,fail,minor,paymentKind,choose};

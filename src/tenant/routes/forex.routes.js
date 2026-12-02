@@ -63,6 +63,14 @@ module.exports=function routes({renderTenant}){
    res.redirect(303,`/tenant/forex/${result.quote._id}`);
   }catch(e){next(e);}
  });
+ router.post('/exchanges',requirePermission('forex.quotes.create'),financial,async(req,res,next)=>{
+  try{
+   const result=await require('../services/fundedOperations.service').recordForex(req.tenantDb,req.tenant,req.user,req.body);
+   flash(req,'good',result.duplicate?'This exchange is already posted.':'Forex exchange posted to both selected accounts.');
+   require('../services/branchView.service').followRecord(req,result.source);
+   res.redirect(303,require('../services/receiptPrint.service').funded(result)||`/tenant/forex/${result.source._id}`);
+  }catch(e){next(e);}
+ });
  router.get('/history',requirePermission('forex.view'),async(req,res,next)=>{
   try{const records=await fx.listQuotes(req.tenantDb,req.tenant,req.user,{status:req.query.status||null,cursor:req.query.cursor||null});
    renderTenant(req,res,'forex/history','Forex Quote History','Internal quotations and review decisions; not settled currency exchange.',{

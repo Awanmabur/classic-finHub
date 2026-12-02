@@ -45,6 +45,25 @@ test('General reports leads with distinct transactions and exact native profit a
   assert.doesNotMatch(html, /No activity for the selected source and dates/);
 });
 
+test('General reports distinguishes incomplete Forex earnings from actual posted income and expenses', async () => {
+  const partial = { ...usd, unmeasuredFxCount: 1 };
+  const pending = { ...ssp, unmeasuredFxCount: 1 };
+  const html = await render({ report: operations, businessSummary: summary({
+    totalCount: 2, unmeasuredFxCount: 2, byCurrency: [partial, pending],
+    byModule: [{ ...partial, moduleLabel: 'Forex' }, { ...pending, moduleLabel: 'Money Transfer' }]
+  }) });
+  assert.match(html, /FX results are incomplete for 2 exchanges without recorded acquisition costs/);
+  assert.match(html, /recap-USD[\s\S]*?<span>Posted result so far<\/span>\s*<strong>USD -2\.30<\/strong>/);
+  assert.match(html, /Posted income<\/dt><dd>USD 0\.70<\/dd>[\s\S]*Posted expenses<\/dt><dd>USD 3\.00<\/dd>/);
+  assert.match(html, /recap-SSP[\s\S]*?<span>FX result incomplete<\/span>\s*<strong>Acquisition cost needed<\/strong>/);
+  assert.doesNotMatch(html, /<span>Posted loss<\/span>|Break-even/);
+  const unavailable = await render({ report: operations, businessSummary: summary({
+    totalCount: 1, fxCoverageUnavailable: true, byCurrency: [usd], byModule: []
+  }) });
+  assert.match(unavailable, /FX cost coverage is temporarily unavailable/);
+  assert.match(unavailable, /<span>Posted result so far<\/span>\s*<strong>USD -2\.30<\/strong>/);
+});
+
 test('General reports exposes requested loaded activity and opening dates without counting it as earnings', async () => {
   const html = await render({ report: operations, businessSummary: summary({ period: 'custom', totalCount: 0, byCurrency: [], byModule: [] }),
     showActivity: true, activityLoaded: true, canExport: true });

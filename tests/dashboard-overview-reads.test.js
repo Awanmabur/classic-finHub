@@ -68,6 +68,7 @@ test('dashboard statistics use the viewed branch setup while transaction choices
  t.mock.method(snapshots,'snapshot',async()=>({todayByCurrency:{}}));
  const data=await overview(conn,tenant,owner,{operationBranch:{_id:branch,currency:'UGX'},viewBranchId:other,viewBranch:{_id:other,currency:'USD'}});
  assert.deepEqual(data.dashboardTransactionModules,['mobile_money']);
+ assert.equal(data.dashboardPayoutReady,true,'A receiving branch can pay out without its own transfer clearing account');
  assert.deepEqual(data.visibleDashboardModules,['forex']);
  assert.equal(configReads.length,2);
 });
@@ -77,4 +78,11 @@ test('a configured cross-currency Mobile Money pair works without a standalone F
  const accounts=[{kind:'wallet',currency:'UGX'},{kind:'cash',currency:'SSP'}];
  assert.deepEqual(configuredModules(accounts,[],{mobile_money:true},{crossCurrencyMobileMoney:true}),['mobile_money']);
  assert.deepEqual(configuredModules(accounts,[],{mobile_money:true},{crossCurrencyMobileMoney:false}),[]);
+});
+
+test('wallets in two currencies enable direct Forex without currency-stock accounts',()=>{
+ const {configuredModules}=require('../src/tenant/services/dashboardOverview.service');
+ const wallets=[{kind:'wallet',currency:'USD'},{kind:'wallet',currency:'UGX'}];
+ assert.deepEqual(configuredModules(wallets,[],{forex:true}),['forex']);
+ assert.deepEqual(configuredModules(wallets.slice(0,1),[],{forex:true}),[]);
 });

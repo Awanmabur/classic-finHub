@@ -4,9 +4,11 @@
     <span><%= filters.from===filters.to?filters.from:filters.from+' – '+filters.to %></span>
   </div>
   <div class="cardBody workspaceStack">
+    <% if(report.fxCoverageUnavailable){ %><p class="tiny">FX cost coverage is temporarily unavailable.</p><% } %>
     <% if(report.unavailable){ %>
       <p role="status">Posted profit and loss is temporarily unavailable. Refresh to try again.</p>
     <% } else if(report.byCurrency.length){ %>
+      <% if(report.unmeasuredFxCount){ %><p class="tiny">FX results are incomplete for exchanges without recorded acquisition costs.</p><% } %>
       <%- include('_summary-table',{data:report,rows:report.byCurrency,moduleRows:false,compact:true,earningsOnly:true,label:'Posted profit and loss by currency'}) %>
       <%- include('_summary-table',{data:report,rows:report.byModule,moduleRows:true,compact:true,earningsOnly:true,label:'Posted profit and loss by module and currency'}) %>
       <p class="tiny generalReportNote">Amounts include posted income and expenses for your assigned modules.</p>

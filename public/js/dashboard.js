@@ -443,11 +443,14 @@
       const fromField=form.querySelector('[data-forex-currency="from"]'),toField=form.querySelector('[data-forex-currency="to"]');
       const notice=form.querySelector('[data-forex-rate-notice]'),status=form.querySelector('[data-forex-rate-status]');
       const submit=form.querySelector('[data-forex-save]'),output=form.querySelector('[data-forex-total]');
+      const foreignAccount=form.querySelector('[data-forex-account="from"]'),settlementAccount=form.querySelector('[data-forex-account="to"]');
+      const direct=Boolean(foreignAccount&&settlementAccount),accountStatus=form.querySelector('[data-forex-account-status]');
+      const costCurrency=form.querySelector('[data-forex-cost-currency]');
       if(!rate||!fromField||!toField||!output)return;
       const expiredPairs=new Set((status?.dataset.expiredPairs||'').split(' '));
       const label=code=>code==='KES'?'KSH':code;
       const expiry=option=>Date.parse(option.dataset.expiresAt);
-      const minValidityMs=5*60000+1000;
+      const minValidityMs=direct?0:5*60000+1000;
       let timer;
       const setDestinations=()=>{
         if(toField?.tagName!=='SELECT')return;
@@ -455,10 +458,23 @@
         if(!toField.value||toField.selectedOptions[0]?.disabled)
           toField.value=[...toField.options].find(option=>!option.disabled)?.value||'';
       };
+      const matchAccounts=(select,currency)=>{
+        const matching=[...select.options].filter(option=>option.value&&option.dataset.currency===currency);
+        for(const option of select.options){if(option.value)option.hidden=option.disabled=!matching.includes(option);}
+        if(!matching.includes(select.selectedOptions[0])){
+          const defaults=matching.filter(option=>option.dataset.default==='true');
+          select.value=matching.length===1?matching[0].value:defaults.length===1?defaults[0].value:'';
+        }
+        return matching.length>0;
+      };
       const update=()=>{
         const now=Date.now();
         setDestinations();
         const from=fromField.value,to=toField.value;
+        const fromReady=!direct||matchAccounts(foreignAccount,from);
+        const toReady=!direct||matchAccounts(settlementAccount,to);
+        if(accountStatus)accountStatus.textContent=!fromReady||!toReady?'Choose a pair with both money accounts ready. Cash drawers need an open Cash Day.':'';
+        if(costCurrency)costCurrency.textContent=label(to);
         const pair=[...rate.options].filter(option=>option.value&&option.dataset.from===from&&option.dataset.to===to);
         const unexpired=pair.filter(option=>expiry(option)>now+minValidityMs);
         const directSides=new Set(unexpired.filter(option=>option.dataset.reverse!=='true').map(option=>option.dataset.side));
@@ -474,7 +490,7 @@
           'No '+pairLabel+' is set for this branch.';
         if(status){status.textContent=rate.value?'':problem+(from&&to&&status.dataset.canSet!=='true'?' Ask the owner to update the rate.':'');}
         if(notice)notice.hidden=Boolean(rate.value);
-        if(submit&&!form.hasAttribute?.('aria-busy')&&!form.dataset.operationSaving)submit.disabled=!rate.value;
+        if(submit&&!form.hasAttribute?.('aria-busy')&&!form.dataset.operationSaving)submit.disabled=!rate.value||!fromReady||!toReady;
         window.clearTimeout?.(timer);
         const nextBoundary=pair.flatMap(item=>[expiry(item)-minValidityMs,expiry(item)]).filter(at=>at>now).sort((a,b)=>a-b)[0];
         if(nextBoundary&&form.isConnected)timer=window.setTimeout?.(()=>{if(form.isConnected)update();}, Math.min(nextBoundary-now+10,2147483647));
@@ -497,7 +513,7 @@
         const invalidFee=fee===null||fee>converted||operation==='buy'&&fee===converted;
         if(commission&&invalidFee)commission.setCustomValidity(fee===null?'Enter a commission in the settlement currency’s precision.':operation==='buy'?'Commission must leave a positive amount for the customer.':'Commission cannot exceed the quoted settlement amount.');
         if(invalidFee){output.textContent='—';return;}
-        output.textContent=operationAmount(operation==='buy'?converted-fee:operation==='sell'?converted+fee:converted,to)+' (indicative)';
+        output.textContent=operationAmount(operation==='buy'?converted-fee:operation==='sell'?converted+fee:converted,to)+(direct?'':' (indicative)');
       };
       form.addEventListener('input',event=>{if(event.target!==fromField&&event.target!==toField)update();});
       rate.addEventListener('change',update);
@@ -546,7 +562,7 @@
       return !submit.disabled;
     };
     drawer.addEventListener('change',()=>{
-      const confirmed=form.elements.namedItem('confirmCashPaid');
+      const confirmed=form.elements.namedItem('confirmPayoutCompleted');
       if(confirmed)confirmed.checked=false;
       update();
     });
@@ -590,8 +606,8 @@
       customer: {page:'/tenant/customers/new',form:'/tenant/customers',action:'/tenant/customers',title:'New customer'},
       account: {page:'/tenant/accounts/new',form:'/tenant/accounts',action:'/tenant/accounts',title:'New account'},
       expense: {page:'/tenant/expenses/new',form:'/tenant/expenses',action:'/tenant/expenses',title:'Add expense'},
-      forex_buy: {page:'/tenant/forex/buy',form:'/tenant/forex/quotes',action:'/tenant/forex/quotes',operation:'buy',title:'Forex Operations - Buy',description:'Buy or sell foreign currency with rate, commission, and drawer impact.'},
-      forex_sell: {page:'/tenant/forex/sell',form:'/tenant/forex/quotes',action:'/tenant/forex/quotes',operation:'sell',title:'Forex Operations - Sell',description:'Buy or sell foreign currency with rate, commission, and drawer impact.'},
+      forex_buy: {page:'/tenant/forex/buy',form:'/tenant/forex/exchanges',action:'/tenant/forex/exchanges',operation:'buy',title:'Buy forex from customer'},
+      forex_sell: {page:'/tenant/forex/sell',form:'/tenant/forex/exchanges',action:'/tenant/forex/exchanges',operation:'sell',title:'Sell forex to customer'},
       banking: {page:'/tenant/banking',form:'/tenant/banking/requests',action:'/tenant/banking/requests',title:'New banking request'},
       forex: {page:'/tenant/forex',form:'/tenant/forex/quotes',action:'/tenant/forex/quotes',title:'New forex quotation'},
       approval: {page:'/tenant/approvals',form:'/tenant/approvals/requests',action:'/tenant/approvals/requests',title:'New approval request'},
@@ -663,7 +679,7 @@
         button.classList.toggle('active',selected);button.setAttribute('aria-pressed',String(selected));
       });
       title.textContent=operations[kind].title;
-      description.textContent=group==='forex'?'Buy or sell foreign currency with rate, commission, and drawer impact.':'Choose a service and enter clean details';
+      description.textContent=group==='forex'?'Record a completed exchange against your selected money accounts.':'Choose a service and enter clean details';
     };
     const show = () => {
       if(transactionDialog.open)return;

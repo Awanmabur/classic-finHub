@@ -37,17 +37,25 @@
     <% if(formError){ %><p class="summaryReportError" role="alert"><%= formError %></p><% } %>
     <% if(showTotals){ %>
       <div class="generalRecapCount"><strong><%= numbers.format(report.totalCount) %></strong><span>recorded <%= report.totalCount===1?'transaction':'transactions' %> across all modules</span></div>
+      <% if(report.fxCoverageUnavailable){ %>
+        <p class="tiny generalReportNote">FX cost coverage is temporarily unavailable. Posted income and expenses are shown below.</p>
+      <% }else if(report.unmeasuredFxCount){ %>
+        <p class="tiny generalReportNote">FX results are incomplete for <%= numbers.format(report.unmeasuredFxCount) %> <%= report.unmeasuredFxCount===1?'exchange':'exchanges' %> without recorded acquisition costs. Posted income and expenses are shown below.</p>
+      <% } %>
       <% if(report.byCurrency.length){ %>
         <div class="generalCurrencyCards">
           <% for(const row of report.byCurrency){
             const net=row.netMinor==null?null:BigInt(row.netMinor);
-            const label=net===null?'Posted profit / loss':net<0n?'Posted loss':net>0n?'Posted profit':'Break-even';
+            const incomplete=row.unmeasuredFxCount>0;
+            const partial=incomplete||report.fxCoverageUnavailable;
+            const label=net!==null&&partial?'Posted result so far':incomplete?'FX result incomplete':
+              net===null?'Posted profit / loss':net<0n?'Posted loss':net>0n?'Posted profit':'Break-even';
           %>
           <section class="generalCurrencyCard" aria-labelledby="recap-<%= row.currency %>">
             <h3 id="recap-<%= row.currency %>"><%= currencyLabel(row.currency) %></h3>
-            <div class="generalNetResult<%= net!==null&&net<0n?' isLoss':net!==null&&net>0n?' isProfit':'' %>">
+            <div class="generalNetResult<%= !partial&&net!==null&&net<0n?' isLoss':!partial&&net!==null&&net>0n?' isProfit':'' %>">
               <span><%= label %></span>
-              <strong><%= net===null?'No posted earnings':formatMoney(row.netMinor,row.currency) %></strong>
+              <strong><%= net===null?(incomplete?'Acquisition cost needed':'No posted earnings'):formatMoney(row.netMinor,row.currency) %></strong>
             </div>
             <dl class="generalCurrencyFacts">
               <div><dt>Transactions</dt><dd><%= row.count==null?'—':numbers.format(row.count) %></dd></div>
@@ -72,7 +80,7 @@
    </div>
    <div class="cardBody">
      <%- include('_summary-table',{data:summary,rows:report.byModule,moduleRows:true,compact:true,label:'Profit, loss and activity by module and currency'}) %>
-     <p class="tiny generalReportNote">Profit or loss uses posted income and expenses. Forex trading gains require recorded purchase costs. The overall count includes each exchange once.</p>
+     <p class="tiny generalReportNote">Posted result is income less expenses in each currency. Income includes posted fees, commission payouts, loan interest, airtime margins and measured trading gains. The overall count includes each exchange once.</p>
    </div>
  </section>
 <% } %>

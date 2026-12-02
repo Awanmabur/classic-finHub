@@ -14,7 +14,7 @@ async function validate(conn,session,tenant,actor,payoutId,options={}){
  const execution=await funded.models(conn).execution.findOne({_id:payoutId,action:'transfer_payout',sourceType:'money_transfer',status:'pending_review',
   ...(cashierFinal?{createdBy:actor.id}:{createdBy:{$ne:actor.id}})}).select('+verificationDigest').session(session).lean();
  if(cashierFinal&&(!execution?.verificationInfo?.receiverNameCheck||!execution?.verificationInfo?.identityDocument||
-   !execution?.verificationDigest))throw fail('Recipient identity and consumed PIN evidence are required for final interbranch cash posting',403);
+   !execution?.verificationDigest))throw fail('Recipient identity and consumed PIN evidence are required to post the interbranch payout',403);
  if(!execution||(reviewer.role!=='Tenant Owner'&&String(reviewer.branchId)!==String(execution.branchId)))throw fail('Payout is outside the reviewer branch',403);
  const source=await core.transferOrderModel(conn).findOne({_id:execution.sourceId,status:'collected_manual',destinationBranchId:execution.branchId}).session(session).lean();
  const collection=await funded.models(conn).execution.findOne({_id:execution.collectionExecutionId,action:'transfer_collect',status:'posted_manual',sourceId:execution.sourceId}).session(session).lean();

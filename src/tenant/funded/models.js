@@ -22,6 +22,7 @@ const executionSchema=new Schema({
   rateExpiresAt:{type:Date,required:true,immutable:true}
  },{_id:false,strict:'throw'}),default:null,immutable:true},
  collectionExecutionId:{type:O,default:null,immutable:true},verificationDigest:{type:String,default:null,immutable:true,select:false},
+ payoutAccountKind:{type:String,enum:['cash','wallet'],immutable:true},
  evidenceReference:{type:String,required:true,maxlength:120,immutable:true},note:{type:String,required:true,maxlength:400,immutable:true},
  verificationInfo:{type:new Schema({receiverNameCheck:{type:String,maxlength:120,default:''},identityDocument:{type:String,maxlength:80,default:''}},{_id:false,strict:'throw'}),default:()=>({}),immutable:true},
  status:{type:String,enum:['pending_review','posted_manual','rejected'],required:true,default:'pending_review'},
@@ -34,6 +35,8 @@ const executionSchema=new Schema({
 executionSchema.index({idempotencyKey:1},{unique:true});
 executionSchema.index({activeKey:1},{unique:true,partialFilterExpression:{activeKey:{$type:'string'}}});
 executionSchema.index({pinHash:1},{unique:true,partialFilterExpression:{pinHash:{$type:'string'}}});
+executionSchema.index({'accounts.payoutAccountId':1,evidenceReference:1},{unique:true,
+ partialFilterExpression:{action:'transfer_payout',payoutAccountKind:'wallet'},name:'one_wallet_payout_per_reference'});
 executionSchema.index({branchId:1,createdAt:-1,_id:-1});executionSchema.index({sourceType:1,sourceId:1,createdAt:-1});
 executionSchema.index({sourceType:1,status:1,reviewedAt:-1,branchId:1});
 executionSchema.index({status:1,createdAt:1});executionSchema.index({createdBy:1,createdAt:-1});

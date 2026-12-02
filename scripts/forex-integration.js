@@ -20,6 +20,86 @@ function localOnly(){
  if(u.protocol!=='mongodb:'||!['localhost','127.0.0.1','[::1]'].includes(u.hostname)||u.host.includes(','))
   throw Error('Isolated loopback MongoDB replica set required');
 }
+async function checkMeasuredSales({conn,tenant,branch},User,maker,reviewer){
+ const funds=require('../src/tenant/treasury/service');
+ const funded=require('../src/tenant/services/fundedOperations.service');
+ const earnings=require('../src/tenant/services/ownerReportEarnings.service');
+ const {batch:Batch,account:Account}=funds.models(conn);
+ await User.updateOne({_id:maker.id},{$set:{role:'Tenant Owner',mfaEnabledAt:new Date()}});
+ await User.updateOne({_id:reviewer.id},{$set:{mfaEnabledAt:new Date()}});
+ const owner={...maker,role:'Tenant Owner',permissions:['*']};
+ // The earlier assertions already checked the original more restrictive quota.
+ const activeTenant=await Tenant.findByIdAndUpdate(tenant._id,{$set:{'moduleGrants.0.limits.recordsPerMonth':20}},{new:true});
+ const sell=await forex.proposeRate(conn,activeTenant,owner,{fromCurrency:'USD',toCurrency:'UGX',side:'sell',
+  rateDecimal:'4000',validHours:24,note:'Current price for measured direct Forex sales'},{activate:true});
+ const open=async(kind,currency,name,actualBalance)=>{
+  const account=await funds.createAccount(conn,activeTenant,owner,{kind,currency,name});
+  await funds.confirmOwnerOpening(conn,activeTenant,owner,account._id,{actualBalance,idempotencyKey:crypto.randomUUID()});
+  return account;
+ };
+ const stock=await open('forex_stock','USD','Inventory for measured Forex sales','100.00');
+ const bank=await open('bank','UGX','Bank for measured Forex settlements','0');
+ const input=(amount,acquisitionCost,acquisitionCostEvidence)=>({
+  branchId:String(branch._id),operation:'sell',rateId:String(sell._id),amount,
+  customerLabel:'Recorded scratch Forex customer',settlementMethod:'Bank settlement',
+  foreignAccountId:String(stock._id),settlementAccountId:String(bank._id),
+  confirmFundsExchanged:'yes',confirmEvidenceChecked:'yes',evidenceReference:'FX-SETTLEMENT-ACTUAL',
+  note:'Both sides of the exchange were checked and completed',idempotencyKey:crypto.randomUUID(),
+  acquisitionCost,acquisitionCostEvidence
+ });
+ const gainInput=input('10','37000','SUPPLIER-RECEIPT-GAIN');
+ await assert.rejects(forex.createQuote(conn,activeTenant,owner,gainInput),e=>e.status===400&&/Acquisition cost/.test(e.message));
+ const manager={...reviewer,role:'Branch Manager',permissions:permissionsFor('Branch Manager')};
+ await User.updateOne({_id:reviewer.id},{$set:{role:manager.role}});
+ await assert.rejects(funded.recordForex(conn,activeTenant,manager,gainInput),e=>e.status===403&&/tenant owner can record acquisition cost/.test(e.message));
+ await User.updateOne({_id:reviewer.id},{$set:{role:reviewer.role}});
+ await assert.rejects(funded.recordForex(conn,activeTenant,owner,{...gainInput,acquisitionCostEvidence:''}),
+  e=>e.status===400&&/purchase evidence reference/.test(e.message));
+ await assert.rejects(funded.recordForex(conn,activeTenant,owner,{...gainInput,acquisitionCost:'37000.01'}),e=>e.status===400);
+ const gain=await funded.recordForex(conn,activeTenant,owner,gainInput);
+ assert.equal(gain.execution.status,'posted_manual');
+ assert.deepEqual(gain.execution.sourceSnapshot.acquisitionCost,{amountMinor:'37000',reference:'SUPPLIER-RECEIPT-GAIN'});
+ const receipt=await require('../src/tenant/funded/receipt.service').fromDetail(conn,activeTenant,gain);
+ assert(!JSON.stringify(receipt).includes('SUPPLIER-RECEIPT-GAIN'));
+ assert.equal((await funded.recordForex(conn,activeTenant,owner,gainInput)).duplicate,true);
+ await assert.rejects(funded.recordForex(conn,activeTenant,owner,{...gainInput,acquisitionCost:'38000'}),e=>e.status===409);
+ const loss=await funded.recordForex(conn,activeTenant,owner,input('5','21000','SUPPLIER-RECEIPT-LOSS'));
+ const equal=await funded.recordForex(conn,activeTenant,owner,input('2','8000','SUPPLIER-RECEIPT-EQUAL'));
+ const unknown=await funded.recordForex(conn,activeTenant,owner,input('1','',''));
+ assert.equal(loss.execution.sourceSnapshot.acquisitionCost.amountMinor,'21000');
+ assert.equal(equal.execution.sourceSnapshot.acquisitionCost.amountMinor,'8000');
+ assert.equal(unknown.execution.sourceSnapshot.acquisitionCost,undefined);
+ assert.equal(String((await Account.findById(stock._id)).bookBalanceMinor),'8200');
+ assert.equal(String((await Account.findById(bank._id)).bookBalanceMinor),'72000');
+ const range={$gte:new Date(Date.now()-60000),$lt:new Date(Date.now()+60000)};
+ const result=async()=>{
+  const report=await earnings.earnings(conn,activeTenant,{branchId:String(branch._id)},range);
+  return report.byModule.find(row=>row.moduleKey==='forex'&&row.currency==='UGX');
+ };
+ const before=await result();
+ assert.equal(before.incomeMinor,'3000');
+ assert.equal(before.expenseMinor,'1000');
+ assert.equal(before.netMinor,'2000');
+ const sourceRef=`FUNDED:${gain.execution._id}`;
+ assert(await Batch.exists({sourceType:'forex',sourceRef}));
+ const session=await conn.startSession();
+ try{
+  await session.withTransaction(()=>funds.reverseMovements(conn,session,{tenant:activeTenant,actor:reviewer},{
+   sourceType:'forex',sourceRef,reversalSourceRef:`FX-TEST-REVERSE:${gain.execution._id}`,
+   description:'Audited reversal of the measured Forex test sale'
+  }));
+ }finally{await session.endSession();}
+ const after=await result();
+ assert.equal(after.incomeMinor,'0');
+ assert.equal(after.expenseMinor,'1000');
+ assert.equal(after.netMinor,'-1000');
+ assert.equal(String((await Account.findById(stock._id)).bookBalanceMinor),'9200');
+ assert.equal(String((await Account.findById(bank._id)).bookBalanceMinor),'32000');
+ const ledger=require('../src/tenant/services/ledger.service');
+ assert((await ledger.trialBalance(conn,{branchId:branch._id,currency:'UGX'})).balanced);
+ assert((await ledger.trialBalance(conn,{branchId:branch._id,currency:'USD'})).balanced);
+ console.log('PASS: Owner-evidenced Forex sales post exact gain and loss, preserve settlement, support replay, and reverse through Treasury');
+}
 async function main(){
  localOnly();await connectPlatformMongo();verifyReplicaPrimary(await mongoose.connection.db.admin().command({hello:1}));
  await Promise.all([Tenant.createIndexes(),UsageCounter.createIndexes()]);
@@ -184,6 +264,7 @@ async function main(){
   }),e=>e.status===409);
   assert.equal(await auditEventModel(a.conn).countDocuments({action:'forex.rate.retired',targetId:retired._id}),1);
   await User.updateOne({_id:maker.id},{$set:{role:maker.role}});
+  await checkMeasuredSales(a,User,maker,reviewer);
   console.log('PASS: Forex rates retire non-destructively, reject forged roles and repeats, and preserve historical pricing');
   console.log('PASS: Reverse Forex uses the exact inverse, enforces expiry and spread rules, and defers to an active direct rate.');
   console.log('PASS: Forex rate approvals, rate supersession, exact quote snapshots, idempotency, quota, review, expiry, reports and tenant isolation');

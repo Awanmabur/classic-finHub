@@ -13,6 +13,8 @@ const mobile=require('./mobileMoney.service');
 const businessTime=require('../../utils/businessTime');
 const cash=require('./cashDrawer.service');
 const branchCurrency=require('./branchCurrency.service');
+const {selectCurrencyAccount,withOpenCashDrawers}=require('./currencyFundsSelection.service');
+const {currencyLabel}=require('../../config/currencies');
 const OID=/^[a-f0-9]{24}$/i,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const supervisors=['Tenant Owner','Branch Manager','Reconciliation Officer','Auditor','Reports Analyst'];
 function fail(message,status=400){const error=new Error(message);error.status=status;return error;}
@@ -50,7 +52,24 @@ function snapshot(record){return {expenseType:record.expenseType,amountMinor:Str
 function same(existing,actor,branchId,value,method,treasuryAccountId=null,currency=null){return (!currency||existing.currency===currency)&&String(existing.operatorId)===String(actor.id)&&String(existing.branchId)===String(branchId)&&
  existing.paymentMethod===method&&String(existing.treasuryAccountId||'')===String(treasuryAccountId||'')&&Object.keys(value).every(key=>String(existing.original[key])===String(value[key]));}
 function fundId(value){if(value===undefined||value===null||value==='')return null;if(typeof value!=='string')throw fail('Choose a valid funds account');return id(value);}
-function fundKind(method){return {Cash:'cash','Mobile Money':'wallet',Bank:'bank'}[method]||null;}
+const expenseMethods=Object.freeze({Cash:'cash','Mobile Money':'wallet',Bank:'bank'});
+function fundKind(method){return expenseMethods[method]||null;}
+async function automaticExpenseFunds(conn,tenant,actor,branch,session=null){
+ const candidates=await require('./fundedOperations.service').availableAccounts(conn,tenant,actor,branch._id,'expenses',{session});
+ return withOpenCashDrawers(conn,actor,branch._id,candidates,session);
+}
+function expenseAccountChoice(accounts,actor,currency,paymentMethod){
+ const {status,account}=selectCurrencyAccount(accounts,{currency,actorId:actor.id,kinds:[fundKind(paymentMethod)]});
+ const label=currencyLabel(currency);
+ const message=status==='ambiguous'?`Set a default ${label} ${paymentMethod.toLowerCase()} account in Money accounts.`:
+  paymentMethod==='Cash'?`Open Cash Day for your ${label} cash drawer.`:`Set up or reconcile a ${label} ${paymentMethod.toLowerCase()} account in Money accounts.`;
+ return {currency,method:paymentMethod,accountId:account?String(account._id):'',name:account?.name||'',message};
+}
+async function automaticFundChoices(conn,tenant,actor,branch){
+ if(!branch||!hasPermission(actor,'expenses.create')||!hasPermission(actor,'treasury.view'))return [];
+ const candidates=await automaticExpenseFunds(conn,tenant,actor,branch);
+ return branchCurrency.supported(branch).flatMap(currency=>Object.keys(expenseMethods).map(method=>expenseAccountChoice(candidates,actor,currency,method)));
+}
 async function hasFunds(conn,tenant,branchId,currency,method,session=null){
  const query=require('../treasury/models').models(conn).account.exists({tenantId:tenant._id,branchId,currency,kind:fundKind(method),status:{$ne:'archived'}});
  if(session)query.session(session);return !!await query;
@@ -64,7 +83,8 @@ async function validateRequestedFund(conn,session,tenant,actor,branch,currency,p
 function visibleFund(account,tenant,actor,operatorId){
  const moduleKey=account.moduleKey||'shared';
  return (!account.operatorId||String(account.operatorId)===String(operatorId))&&
-  (moduleKey==='shared'||hasModuleForUser(tenant,actor,moduleKey));
+  (moduleKey==='shared'||hasModuleForUser(tenant,actor,moduleKey)||
+   require('../treasury/service').canUsePaymentWallet(account,'expenses'));
 }
 // Selection is informational until review. A fund without a reviewed opening,
 // or a held/mismatching fund, is never presented as spendable money.
@@ -103,12 +123,12 @@ async function resolveFund(conn,session,authorization,record,input={}){
  const Treasury=require('../treasury/models').models(conn).account;
  if(!selected){
   const matches=await Treasury.find({tenantId:authorization.tenant._id,branchId:record.branchId,currency:record.currency,kind:fundKind(record.paymentMethod),
-   status:'active',openingBalanceMinor:{$ne:null},$or:[{operatorId:null},{operatorId:record.operatorId}]}).select('_id moduleKey operatorId').limit(3).session(session).lean();
+   status:'active',openingBalanceMinor:{$ne:null},$or:[{operatorId:null},{operatorId:record.operatorId}]}).select('_id kind moduleKey operatorId').limit(3).session(session).lean();
   const visible=matches.filter(row=>visibleFund(row,authorization.tenant,authorization.actor,record.operatorId));
   if(visible.length!==1)throw fail('Choose the actual funds account and obtain its independent opening approval before approving this expense',409);
   selected=visible[0]._id;
  }
- const account=await require('../treasury/service').loadAccount(conn,authorization,selected,{session,fence:true});
+ const account=await require('../treasury/service').loadAccount(conn,authorization,selected,{session,fence:true,paymentSource:'expenses'});
  if(String(account.branchId)!==String(record.branchId)||account.currency!==record.currency||account.kind!==fundKind(record.paymentMethod)||
   account.operatorId&&String(account.operatorId)!==String(record.operatorId)||record.paymentMethod==='Cash'&&String(account.operatorId)!==String(record.operatorId))
   throw fail('Choose the actual expense maker funds account in the same branch, currency and payment method',409);
@@ -150,15 +170,17 @@ async function create(conn,tenant,actor,input={},options={}){
  ({actor,tenant}=await access(conn,tenant,actor,'expenses.create'));id(actor.id);
  const branch=await require('./transactionBranch.service').resolveTransactionBranch(conn,actor,input),currency=branchCurrency.resolve(branch,input.currency),value=values(input,currency);
  const paymentMethod=text(input.paymentMethod,'payment method',4,20),requestedFundId=fundId(input.treasuryAccountId);
- // A new, web-recorded expense must identify the account that actually paid.
- // Never guess the debit source from a payment method or debit a random wallet.
- if(options.requireFunds===true&&!requestedFundId)throw fail('Choose the actual cash drawer, Mobile Money wallet, or bank account that paid this expense.',400);
+ const expectedFundId=fundId(input.expectedCurrencyAccountId);
+ const automatic=options.requireFunds===true&&!requestedFundId;
+ if(requestedFundId&&expectedFundId&&String(requestedFundId)!==String(expectedFundId))throw fail('The funds account changed. Reload before posting.',409);
  const sourcePolicy=options.requireFunds===true||requestedFundId||await hasFunds(conn,tenant,branch._id,currency,paymentMethod)?'funded_required':'legacy_untracked';
  if(!['Cash','Mobile Money','Bank'].includes(paymentMethod))throw fail('Invalid expense payment method');
  if(!UUID.test(String(input.idempotencyKey||'')))throw fail('Reload the form to generate a valid form reference');
  await ready(conn);if(sourcePolicy==='funded_required')await require('../treasury/models').ensure(conn);const Model=expenseModel(conn),branchId=branch._id;
+ const matchesRequest=record=>same(record,actor,branchId,value,paymentMethod,
+  requestedFundId||expectedFundId||(automatic?record.treasuryAccountId:null),currency);
  const existing=await Model.findOne({idempotencyKey:input.idempotencyKey}).lean();
- if(existing){if(!same(existing,actor,branchId,value,paymentMethod,requestedFundId,currency))throw fail('Form reference already used with different details',409);return {record:existing,duplicate:true};}
+ if(existing){if(!matchesRequest(existing))throw fail('Form reference already used with different details',409);return {record:existing,duplicate:true};}
  const session=await conn.startSession();let record;
  try{await session.withTransaction(async()=>{
   ({actor,tenant}=await access(conn,tenant,actor,'expenses.create',session));
@@ -167,7 +189,15 @@ async function create(conn,tenant,actor,input={},options={}){
   const active=await branchModel(conn).findOneAndUpdate({_id:branchId,status:'active'},{$inc:{revision:1}},{new:true,session});
   if(!active)throw fail('Operating branch is unavailable',409);
   branchCurrency.resolve(active,currency);
-  await validateRequestedFund(conn,session,tenant,actor,active,currency,paymentMethod,requestedFundId);
+  let selectedFundId=requestedFundId;
+  if(automatic){
+   const candidates=await automaticExpenseFunds(conn,tenant,actor,active,session);
+   const selection=expenseAccountChoice(candidates,actor,currency,paymentMethod);
+   if(!selection.accountId)throw fail(selection.message,409);
+   if(expectedFundId&&String(expectedFundId)!==selection.accountId)throw fail('The currency account changed. Reload before posting.',409);
+   selectedFundId=id(selection.accountId);
+  }
+  await validateRequestedFund(conn,session,tenant,actor,active,currency,paymentMethod,selectedFundId);
   let cashSessionId=null;
   if(paymentMethod==='Cash'){
    const shift=await cashSessionModel(conn).findOneAndUpdate({...cash.activeFilter(branchId,actor.id,currency),status:'open',openingVerifiedAt:{$ne:null}},
@@ -176,7 +206,7 @@ async function create(conn,tenant,actor,input={},options={}){
    cashSessionId=shift._id;
   }
   await require('../../platform/services/commercial.service').reserveUsage(tenant,'expenses',session);
-  [record]=await Model.create([{...value,branchId,operatorId:actor.id,currency,paymentMethod,cashSessionId,treasuryAccountId:requestedFundId,sourcePolicy,
+  [record]=await Model.create([{...value,branchId,operatorId:actor.id,currency,paymentMethod,cashSessionId,treasuryAccountId:selectedFundId,sourcePolicy,
    original:value,idempotencyKey:input.idempotencyKey,recordReference:`EXP-${crypto.randomBytes(10).toString('hex').toUpperCase()}`,
    history:[{action:'created',actorId:actor.id,at:new Date(),after:value,
     note:sourcePolicy==='funded_required'?'Cashier-entered final expense':'Historical untracked expense awaiting review'}]}],{session});
@@ -185,7 +215,7 @@ async function create(conn,tenant,actor,input={},options={}){
   if(options.requireFunds===true){
    const authorization=await require('../treasury/service').access(conn,tenant,actor,
     {permission:'expenses.create',session,fence:true,sourceType:'expenses'});
-   const account=await resolveFund(conn,session,authorization,record,{treasuryAccountId:String(requestedFundId)});
+   const account=await resolveFund(conn,session,authorization,record);
    await shiftFence(conn,session,record,0n,{bookManaged:true});
    const batchId=postedBatchId(await postExpense(conn,session,authorization,record,account,1));
    record=await Model.findOneAndUpdate({_id:record._id,status:'pending_review',revision:0},{
@@ -201,7 +231,7 @@ async function create(conn,tenant,actor,input={},options={}){
   }else await audit(conn,session,actor,record,'created');
  });return {record,duplicate:false};}
  catch(error){if(error.code===11000){const found=await Model.findOne({idempotencyKey:input.idempotencyKey}).lean();
-  if(found&&same(found,actor,branchId,value,paymentMethod,requestedFundId,currency))return {record:found,duplicate:true};throw fail('Expense form reference already used',409);}throw error;}
+  if(found&&matchesRequest(found))return {record:found,duplicate:true};throw fail('Expense form reference already used',409);}throw error;}
  finally{await session.endSession();}
 }
 async function finalizeExpenseInSession(conn,session,tenant,actor,old,input,reason,{ownerDirect=false}={}){
@@ -372,4 +402,4 @@ function csv(records,timeZone='UTC'){return '\uFEFF'+[['Recorded ('+timeZone+')'
  ...records.map(record=>[businessTime.format(record.createdAt,timeZone,true),record.recordReference,record.expenseType,record.currency,String(record.amountMinor),
   mobile.formatMoneyMinor(record.amountMinor,record.currency),record.paymentMethod,record.vendor,record.reference,record.description,record.status,record.correctionState])]
  .map(row=>row.map(mobile.csvCell).join(',')).join('\r\n')+'\r\n';}
-module.exports={access,create,review,requestChange,decideChange,ownerReconciliation,ownerResolve,list,detail,reportRows,csv,scopeFor,values,snapshot,shiftFence,fundChoices,fundKind,fundId};
+module.exports={access,create,review,requestChange,decideChange,ownerReconciliation,ownerResolve,list,detail,reportRows,csv,scopeFor,values,snapshot,shiftFence,fundChoices,automaticFundChoices,fundKind,fundId};

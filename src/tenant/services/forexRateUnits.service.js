@@ -60,6 +60,17 @@ function reciprocalPairs(rates){
  }
  return [...direct.values()];
 }
+function activeRateBoard(rates,now=new Date()){
+ const approved=rates.flatMap(rate=>{
+  if(rate.status!=='active'||!(new Date(rate.expiresAt)>now)||rate.fromCurrency===rate.toCurrency||
+   !Object.hasOwn(forexCurrencies,rate.fromCurrency)||!Object.hasOwn(forexCurrencies,rate.toCurrency))return [];
+  const side=rate.side??'quote';
+  if(!['buy','sell','quote'].includes(side))return [];
+  try{number(rate.rateDecimal,'stored rate');}catch{return [];}
+  return [{...rate,side}];
+ });
+ return reciprocalPairs(approved);
+}
 function ratio(rate){
  // A displayed reciprocal can repeat. Calculate from the saved rate before rounding the amount.
  if(rate.sourceRateDecimal!==undefined)return {numerator:SCALE,denominator:number(rate.sourceRateDecimal,'stored rate')};
@@ -75,4 +86,4 @@ function spreadIsValid(buy,sell){
  const bid=ratio(buy),ask=ratio(sell);
  return bid.numerator*ask.denominator<ask.numerator*bid.denominator;
 }
-module.exports={basis,normalize,display,oppositeSide,orient,reciprocalPairs,ratio,convert,spreadIsValid};
+module.exports={basis,normalize,display,oppositeSide,orient,reciprocalPairs,activeRateBoard,ratio,convert,spreadIsValid};

@@ -4,21 +4,20 @@
 <section class="view show mobileMoneyPage">
   <%- include('../../partials/operation-branch',{currentBranch,branchProblem,user}) %>
   <div class="richActions"><a class="btn" href="/tenant/mobile-money/readiness">Transaction readiness</a><a class="btn" href="/tenant/mobile-money/network-activity">Network activity</a><a class="btn" href="/tenant/mobile-money/cash-impact">Cash impact</a><% if((user.permissions||[]).includes('*')||(user.permissions||[]).includes('treasury.view')){ %><a class="btn" href="/tenant/mobile-money/tariffs">Agent rate sheets</a><% } %><% if((user.permissions||[]).some(permission=>['*','mobile_money.report','reports.view'].includes(permission))){ %><a class="btn" href="/tenant/mobile-money/report">Mobile money report</a><% } %><% if(['Tenant Owner','Mobile Money Operator','Branch Manager','Reconciliation Officer','Auditor'].includes(user.role)){ %><a class="btn" href="/tenant/mobile-money/shifts">Manage physical cash shifts</a><% } %></div>
-  <% if(data.fxState && user.role==='Tenant Owner' &&
-    ((user.permissions||[]).includes('*')||(user.permissions||[]).includes('treasury.manage')) &&
-    data.fxState.wallets.length && data.fxState.drawers.length){ %>
-  <details class="card logicNote" id="mobile-money-rate-settings"<% if(data.fxState.selected){ %> open<% } %>>
+  <% if(data.rateSetup && user.role==='Tenant Owner' &&
+    ((user.permissions||[]).includes('*')||(user.permissions||[]).includes('treasury.manage'))){ %>
+  <details class="card logicNote" id="mobile-money-rate-settings"<% if(data.rateSetup.open){ %> open<% } %>>
    <summary class="cardHead">Exchange rates</summary>
    <form method="post" action="/tenant/mobile-money/fx/rates" class="cardBody" autocomplete="off">
     <input type="hidden" name="_csrf" value="<%= csrfToken %>">
     <div class="row2">
      <label class="field">Provider wallet currency
       <select class="control" name="fromCurrency" required>
-       <% [...new Set(data.fxState.wallets.map(w=>w.currency))].forEach(code=>{ %><option value="<%= code %>"><%= code==='KES'?'KSH':code %></option><% }) %>
+       <% data.rateSetup.providerCurrencies.forEach(code=>{ %><option value="<%= code %>"><%= code==='KES'?'KSH':code %></option><% }) %>
       </select></label>
      <label class="field">Cash currency
       <select class="control" name="toCurrency" required>
-       <% [...new Set(data.fxState.drawers.map(d=>d.currency))].forEach(code=>{ %><option value="<%= code %>"><%= code==='KES'?'KSH':code %></option><% }) %>
+       <% data.rateSetup.cashCurrencies.forEach(code=>{ %><option value="<%= code %>"><%= code==='KES'?'KSH':code %></option><% }) %>
       </select></label>
     </div>
     <div class="row2">

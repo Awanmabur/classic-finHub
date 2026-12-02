@@ -25,22 +25,18 @@
 
   <% if(data.canRecordDeposit&&data.depositOpen){ %>
     <section class="card" id="deposit">
-      <div class="cardHead"><div><b>Record a deposit</b><br><span>Use the account that actually received the money.</span></div><a class="btn" href="<%= accountPath %>">Cancel</a></div>
+      <div class="cardHead"><b>Record a deposit</b><a class="btn" href="<%= accountPath %>">Cancel</a></div>
       <div class="cardBody">
-        <% if(data.depositAccounts.length){ %>
+        <% const receiver=data.depositFunds?.account; if(receiver){ %>
           <form method="post" action="<%= accountPath %>/deposits" data-currency="<%= account.currency %>">
             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
             <input type="hidden" name="idempotencyKey" value="<%= data.idempotencyKey %>">
+            <input type="hidden" name="expectedCurrencyAccountId" value="<%= receiver._id %>">
             <div class="row2">
               <label class="field">Deposit amount (<%= account.currency==='KES'?'KSH':account.currency %>)
                 <input class="control" name="amount" inputmode="decimal" required pattern="<%= account.currency==='UGX'?'[0-9]+':'[0-9]+([.][0-9]{1,2})?' %>">
               </label>
-              <label class="field">Money received in
-                <select class="control" name="cashAccountId" required>
-                  <% if(data.depositAccounts.length>1){ %><option value="">Choose an account</option><% } %>
-                  <% data.depositAccounts.forEach(option=>{ %><option value="<%= option._id %>"><%= option.name %> · <%= labels[option.kind] %></option><% }) %>
-                </select>
-              </label>
+              <div class="field">Receiving account <b><%= receiver.name %> · <%= labels[receiver.kind] %></b></div>
               <label class="field">Receipt or statement reference
                 <input class="control" name="evidenceReference" minlength="5" maxlength="120" required>
               </label>
@@ -53,7 +49,7 @@
             <div class="rowBtns"><button class="btn btnPrimary" type="submit">Record deposit</button></div>
           </form>
         <% }else{ %>
-          <p>There’s no eligible account to receive this deposit. Open your cash day or check the business account’s balance and setup.</p>
+          <p role="status"><%= data.depositFunds?.issue||'A ready receiving account is needed for this deposit.' %></p>
           <div class="rowBtns"><a class="btn" href="/tenant/cash/shifts?currency=<%= account.currency %>">Cash day</a><a class="btn" href="/tenant/treasury?currency=<%= account.currency %>">Business funds</a></div>
         <% } %>
       </div>

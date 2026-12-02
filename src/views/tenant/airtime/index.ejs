@@ -1,3 +1,6 @@
+<% const accountChoices=data.accountChoices||[];
+   const stockCurrencies=(data.currencyChoices||[data.activeCurrency]).filter(Boolean);
+   const stockCurrency=stockCurrencies.includes(data.activeCurrency)?data.activeCurrency:stockCurrencies[0]; %>
 <section class="view show" id="airtimeManagement"><div class="rowBtns"><a class="btn" href="/tenant/airtime/report">Airtime summary report</a></div>
  <p class="workspaceNote">Airtime is recorded only after actual provider delivery. The platform does not yet send airtime automatically to telecom networks. A verified external delivery reference is required for each sale.</p>
  <section class="retailStats">
@@ -7,10 +10,10 @@
  <% if(data.canSell&&data.branch){ %><section class="card" style="margin-top:14px"><div class="cardHead"><div><b>Record a completed airtime sale</b><br><span>Profit is calculated from the owner-approved product price and acquisition cost</span></div></div><div class="cardBody">
   <form method="post" action="/tenant/airtime/sales" class="retailForm">
    <input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="idempotencyKey" value="<%= data.saleUuid %>">
-   <label class="field">Product<select class="control" name="productId" required><option value="">Choose network & denomination</option><% data.products.filter(p=>p.status==='active'&&String(p.branchId)===String(data.branch._id)).forEach(p=>{ %><option value="<%= p._id %>"><%= p.network %> · <%= p.name %> · price <%= data.format(p.priceMinor,p.currency) %></option><% }) %></select></label>
+   <label class="field">Product<select class="control" name="productId" required><option value="">Choose network & denomination</option><% data.products.filter(p=>p.status==='active'&&String(p.branchId)===String(data.branch._id)).forEach(p=>{ %><option value="<%= p._id %>" data-currency="<%= p.currency %>"><%= p.network %> · <%= p.name %> · price <%= data.format(p.priceMinor,p.currency) %></option><% }) %></select></label>
    <label class="field">Customer phone (+country code)<input class="control" type="tel" name="phone" required placeholder="+211..." pattern="\+[1-9][0-9]{7,14}" maxlength="20"></label>
-   <label class="field">Payment actually received in<select class="control" name="accountId" required><option value="">Select cash, bank or wallet account</option><% data.funds.filter(a=>String(a.branchId)===String(data.branch._id)).forEach(a=>{ %><option value="<%= a._id %>"><%= a.name %> · <%= a.currency %></option><% }) %></select></label>
    <label class="field">Actual provider delivery reference<input class="control" name="reference" minlength="6" maxlength="120" required></label>
+   <div class="retailWide"><%- include('../partials/currency-account',{choices:[{currency:'',message:'Choose an airtime product to see where to receive payment.'},...accountChoices],initialCurrency:'',methodField:'',currencyField:'productId',label:'Receive into'}) %></div>
    <label class="field retailWide retailCheck"><input type="checkbox" name="deliveryConfirmed" value="yes" required><span>I confirm airtime was actually delivered to the number above and payment was received.</span></label>
    <div class="retailWide"><button class="btn btnPrimary" type="submit">Record verified airtime sale</button></div>
   </form>
@@ -20,10 +23,10 @@
   <form method="post" action="/tenant/airtime/stock" class="retailForm">
    <input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="idempotencyKey" value="<%= data.purchaseUuid %>">
    <label class="field">Telecom network<input class="control" name="network" required maxlength="50" placeholder="Network name"></label>
-   <label class="field">Currency<select class="control" name="currency" required><% (data.currencyChoices||[data.activeCurrency]).filter(Boolean).forEach(c=>{ %><option value="<%= c %>"><%= c==='KES'?'KSH':c %></option><% }) %></select></label>
+   <label class="field">Currency<select class="control" name="currency" required><% stockCurrencies.forEach(c=>{ %><option value="<%= c %>" <%= c===stockCurrency?'selected':'' %>><%= c==='KES'?'KSH':c %></option><% }) %></select></label>
    <label class="field">Actual acquisition cost<input class="control" name="cost" inputmode="decimal" required></label>
-   <label class="field">Pay stock supplier from<select class="control" name="accountId" required><option value="">Choose source funds account</option><% data.funds.filter(a=>String(a.branchId)===String(data.branch._id)).forEach(a=>{ %><option value="<%= a._id %>"><%= a.name %> · <%= a.currency %></option><% }) %></select></label>
    <label class="field retailWide">Actual supplier payment reference<input class="control" name="reference" required minlength="6" maxlength="120"></label>
+   <div class="retailWide"><%- include('../partials/currency-account',{choices:accountChoices,initialCurrency:stockCurrency,methodField:'',currencyField:'currency',label:'Pay from'}) %></div>
    <div class="retailWide"><button class="btn btnPrimary" type="submit">Record verified stock purchase</button></div>
   </form>
  </div></section>

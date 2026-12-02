@@ -6,8 +6,8 @@
  <%- include('../partials/module-finance',{moduleKey:'money_transfer'}) %>
  <section class="card"><div class="cardHead"><b><%= data.workspaceTitle||'Transfer requests — internal operations' %></b><span>Final cashier collection and PIN payout</span><a class="btn" href="/tenant/money-transfer/records">Money transfer record</a></div>
   <div class="cardBody">
-   <p class="tiny">Enter sender and receiver details, then select the actual collected funds account. Finalizing posts the collection and issues the payout PIN automatically, without another person's approval.</p>
-   <div class="rowBtns"><a class="btn" href="/tenant/funded">Final movements &amp; receipts</a><a class="btn" href="/tenant/treasury">Balances &amp; reconciliation</a><% if(data.canFx){ %><a class="btn" href="/tenant/funded/payout">Pay a collected transfer in its selected currency</a><% } %><a class="btn" href="/tenant/money-transfer/contacts">Saved contacts</a><a class="btn" href="/tenant/money-transfer/payout">Payout by PIN</a><a class="btn" href="/tenant/money-transfer/pending-payouts">Pending payout queue</a><a class="btn" href="/tenant/money-transfer/fees">Transfer fee summary</a><a class="btn" href="/tenant/money-transfer/report">Transfer report summary</a></div>
+   <p class="tiny">Choose the collection currency and confirm the money received. ClassicFin records the collection in the account shown and issues the payout PIN.</p>
+   <div class="rowBtns"><% if(data.canPayout){ %><a class="btn" href="/tenant/funded/payout">Payout by PIN</a><% } %><a class="btn" href="/tenant/funded">Final movements &amp; receipts</a><a class="btn" href="/tenant/treasury">Balances &amp; reconciliation</a><a class="btn" href="/tenant/money-transfer/contacts">Saved contacts</a><a class="btn" href="/tenant/money-transfer/pending-payouts">Pending payout queue</a><a class="btn" href="/tenant/money-transfer/fees">Transfer fee summary</a><a class="btn" href="/tenant/money-transfer/report">Transfer report summary</a></div>
 
   </div>
  </section>

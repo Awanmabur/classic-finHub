@@ -215,73 +215,6 @@
   };
   document.querySelectorAll('[data-mobile-money-form],[data-transfer-form],[data-forex-form],#directoryForm,[data-expense-form],[data-funded-form],[data-payout-form],[data-cash-open-form]').forEach(initialiseApprovedFields);
 
-  // Mobile Money uses the same server-issued form on its pages and in the sheet.
-  // The preview is for display only; amounts and branch assignment are checked
-  // again by the server when the operation is recorded.
-  const initialiseMobileMoneyForm = (form, onOperationChange) => {
-    if (!form?.matches('[data-mobile-money-form]')||form.dataset.unifiedCurrency==='true') return;
-    const amount = form.elements.namedItem('amount');
-    const fee = form.elements.namedItem('fee');
-    const currencyControl = form.elements.namedItem('currency');
-    const networkControl=form.elements.namedItem('network');
-    const currencyField=form.querySelector('[data-mobile-currency-field]');
-    const marketLabel=form.querySelector('[data-mobile-currency-label]');
-    const syncNetworkCurrency=()=>{
-      const code=networkControl?.selectedOptions?.[0]?.dataset.marketCurrency||networkControl?.dataset.marketCurrency||'';
-      networkControl?.setCustomValidity(code&&!Array.from(currencyControl?.options||[]).some(option=>option.value===code)?'This branch does not support the selected network currency. Ask the administrator to enable it.':'');
-      if(code&&currencyControl?.querySelector('option[value="'+code+'"]'))currencyControl.value=code;
-      if(currencyField)currencyField.hidden=Boolean(code);
-      if(marketLabel)marketLabel.textContent=currencyControl?.value||form.dataset.currency;
-      const phone=form.elements.namedItem('customerPhone');
-      const prefix={UGX:'+256...',SSP:'+211...',KES:'+254...'}[code||currencyControl?.value];
-      if(phone&&prefix)phone.placeholder=prefix;
-      if(currencyControl)currencyControl.dispatchEvent(new Event('change',{bubbles:true}));
-    };
-    networkControl?.addEventListener('change',syncNetworkCurrency);
-    const selectedCurrency = () => currencyControl?.value || form.dataset.currency;
-    const toMinor = (value,decimals) => {
-      const match = String(value || '').match(/^(\d+)(?:\.(\d{1,2}))?$/);
-      if (!match || (match[2] || '').length > decimals) return null;
-      return BigInt(match[1]) * (10n ** BigInt(decimals)) + BigInt((match[2] || '').padEnd(decimals, '0') || '0');
-    };
-    const updateTotal = () => {
-      const currency=selectedCurrency(),decimals=currency==='UGX'?0:2;
-      form.dataset.currency=currency;form.dataset.currencyLabel=currency==='KES'?'KSH':currency;
-      const pattern=decimals?'[0-9]{1,11}([.][0-9]{1,2})?':'[0-9]{1,11}';amount.pattern=pattern;fee.pattern=pattern;
-      const amountMinor = toMinor(amount.value,decimals), feeMinor = toMinor(fee.value,decimals);
-      fee.setCustomValidity(amountMinor !== null && feeMinor !== null && feeMinor > amountMinor ? 'Fee / commission cannot exceed the amount.' : '');
-      const total = form.querySelector('[data-mobile-total]');
-      if (!total) return;
-      const totalLabel=form.querySelector('[data-mobile-total-label]');
-      if(totalLabel)totalLabel.textContent=form.dataset.operation==='cash_out'?'Total customer receives':'Total customer pays';
-      if (amountMinor === null || amountMinor <= 0n || feeMinor === null || feeMinor > amountMinor) { total.textContent = '—'; return; }
-      const collected=(form.elements.namedItem('feeTreatment')?.value||form.querySelector('[data-wallet-account]')?.selectedOptions[0]?.dataset.feeTreatment)==='payment_collected';
-      const totalMinor = amountMinor + (collected?(form.dataset.operation === 'cash_in' ? feeMinor : -feeMinor):0n);
-      total.textContent = (form.dataset.currencyLabel || currency) + ' ' + (Number(totalMinor) / 10 ** decimals).toLocaleString('en-US', {minimumFractionDigits:decimals, maximumFractionDigits:decimals});
-    };
-    amount.addEventListener('input', updateTotal);
-    fee.addEventListener('input', updateTotal);
-    currencyControl?.addEventListener('change',updateTotal);
-    form.addEventListener('reset',()=>queueMicrotask(updateTotal));
-    form.querySelectorAll('[data-mobile-operation]').forEach(tab => tab.addEventListener('click', event => {
-      if (!onOperationChange) return; // Real page links remain usable without a dialog.
-      event.preventDefault();
-      const kind = tab.dataset.mobileOperation;
-      if (!onOperationChange(kind)) return;
-      form.dataset.operation = kind;
-      form.querySelector('[data-mobile-operation-label]').value = kind === 'cash_in' ? 'Deposit' : 'Withdrawal';
-      form.querySelectorAll('[data-mobile-operation]').forEach(option => {
-        const selected = option === tab;
-        option.classList.toggle('active', selected);
-        if (selected) option.setAttribute('aria-current', 'page'); else option.removeAttribute('aria-current');
-      });
-      updateTotal();
-    }));
-    syncNetworkCurrency();
-    updateTotal();
-  };
-  document.querySelectorAll('[data-mobile-money-form]').forEach(form => initialiseMobileMoneyForm(form));
-
   const operationBindings = new WeakSet();
   const operationMinor = (text,scale,maxWholeDigits=9) => {
     if(!/^(?:0|[1-9]\d{0,9})(?:\.\d{1,8})?$/.test(String(text||'')))return null;
@@ -293,86 +226,6 @@
     const scale=code==='UGX'?0:2,factor=10n**BigInt(scale),n=amount<0n?-amount:amount;
     return `${code==='KES'?'KSH':code} ${amount<0n?'-':''}${(n/factor).toString().replace(/\B(?=(\d{3})+(?!\d))/g,',')}${scale?'.'+(n%factor).toString().padStart(scale,'0'):''}`;
   };
-  const mobileFundsBindings=new WeakSet();
-  const initialiseMobileFunds=form=>{
-    if(!form?.matches('[data-mobile-money-form]')||form.dataset.unifiedCurrency==='true'||mobileFundsBindings.has(form))return;
-    const wallet=form.querySelector('[data-wallet-account]');
-    if(!wallet)return;mobileFundsBindings.add(form);
-    const network=form.elements.namedItem('network'),method=form.elements.namedItem('paymentMethod'),amount=form.elements.namedItem('amount'),fee=form.elements.namedItem('fee'),currencyControl=form.elements.namedItem('currency');
-    const selectedCurrency=()=>currencyControl?.value||form.dataset.currency;
-    const parse=value=>{
-      const scale=selectedCurrency()==='UGX'?0:2;
-      const match=String(value||'').match(/^(\d{1,11})(?:\.(\d{1,2}))?$/);if(!match||(match[2]||'').length>scale)return null;
-      return BigInt(match[1])*10n**BigInt(scale)+BigInt((match[2]||'').padEnd(scale,'0')||'0');
-    };
-    const refresh=()=>{
-      const currency=selectedCurrency(),current=wallet.value,available=[];
-      for(const option of wallet.options){if(!option.value)continue;const visible=option.dataset.network===network.value&&option.dataset.currency===currency;option.hidden=!visible;option.disabled=!visible||option.dataset.state!=='active'||option.dataset.reconciliation!=='matched'||!/^\d{1,34}$/.test(option.dataset.expectedMinor||'');if(!option.disabled)available.push(option);}
-      if(!available.some(option=>option.value===current)){
-        const own=available.filter(option=>option.dataset.assigned==='true'),eligible=own.length?own:available,defaults=eligible.filter(option=>option.dataset.default==='true');
-        wallet.value=defaults.length===1?defaults[0].value:eligible.length===1?eligible[0].value:'';
-      }
-      const walletField=form.querySelector('[data-wallet-account-field]');
-      if(walletField)walletField.hidden=available.length===1&&Boolean(wallet.value);
-      // Mobile Money agent deposit/withdrawal always exchanges cash and provider float.
-      // Customer wallet balances and bank transfers remain separate operational modules.
-      const payment=form.querySelector('[data-payment-account]');
-      const paymentField=form.querySelector('[data-payment-account-field]');
-      if(payment&&paymentField){
-        const validAccounts=[];
-        for(const option of payment.options){
-          if(!option.value)continue;
-          const eligible=option.dataset.method==='Cash'&&option.dataset.assigned==='true'&&
-            option.dataset.currency===currency&&option.dataset.state==='active'&&
-            option.dataset.reconciliation==='matched'&&option.dataset.opened==='true';
-          option.disabled=!eligible;option.hidden=!eligible;
-          if(eligible)validAccounts.push(option);
-        }
-        const configuredDrawer=wallet.selectedOptions?.[0]?.dataset.cashDrawer||'';
-        // Never allow the teller to choose a cash drawer. Server independently
-        // recomputes the mapping, checks branch, operator, approval and shift.
-        const mapped=configuredDrawer?validAccounts.filter(option=>option.value===configuredDrawer):[];
-        const resolved=configuredDrawer?
-          (mapped.length===1?mapped[0]:null):
-          (validAccounts.length===1?validAccounts[0]:null);
-        payment.value=resolved?.value||'';
-        payment.disabled=!resolved;
-        payment.required=false;
-        paymentField.hidden=true;
-        const notice=form.querySelector('[data-momo-account-notice]');
-        const problem=wallet.value&&!resolved?
-          (validAccounts.length===0?
-            'No approved cash drawer belongs to this login. Sign in as the operator assigned to the physical drawer and verified cash shift; do not create another drawer.':
-            configuredDrawer?
-              'This wallet is linked to a drawer that is unavailable to this operator. The Tenant Owner should check the account mapping.':
-              'More than one approved drawer is available. The Tenant Owner must link this wallet to the correct physical drawer once in Treasury.'):'';
-        wallet.setCustomValidity(problem);
-        if(notice){notice.textContent=problem;notice.hidden=!problem;}
-      }
-      const chosenCash=payment?.value||'';
-      const chosenWallet=wallet.value||'';
-      for(const stat of form.querySelectorAll('[data-balance-kind]')){
-        stat.hidden=stat.dataset.balanceCurrency!==currency||
-          (stat.dataset.balanceKind==='wallet'&&stat.dataset.balanceAccount!==chosenWallet)||
-          (stat.dataset.balanceKind==='cash'&&stat.dataset.balanceAccount!==chosenCash);
-      }
-    };
-    const update=()=>{
-      const currency=selectedCurrency();
-      const option=wallet.selectedOptions[0],value=parse(amount.value),charge=parse(fee.value||'0'),treatment=option?.dataset.feeTreatment||'record_only';
-      const policy=form.querySelector('[data-wallet-fee-policy]');if(policy){policy.value=treatment;policy.disabled=!option?.value;}
-      const before=option?.value&&/^\d{1,34}$/.test(option.dataset.expectedMinor||'')?BigInt(option.dataset.expectedMinor):null;
-      const after=before!==null&&value!==null&&charge!==null?before+(form.dataset.operation==='cash_in'?-value:value)+(treatment==='wallet_commission'?charge:0n):null;
-      amount.setCustomValidity(value!==null&&value<=0n?'Enter an amount greater than zero.':after!==null&&after<0n?'The selected wallet has insufficient funds.':'');
-      const label=form.querySelector('[data-mobile-total-label]');if(label)label.textContent=form.dataset.operation==='cash_out'?'Total customer receives':'Total customer pays';
-      const total=form.querySelector('[data-mobile-total]');if(total)total.textContent=value!==null&&value>0n&&charge!==null&&charge<=value?operationAmount(value+(treatment==='payment_collected'?(form.dataset.operation==='cash_in'?charge:-charge):0n),currency):'—';
-    };
-    network.addEventListener('change',()=>{refresh();update();});method.addEventListener('change',()=>{refresh();update();});
-    currencyControl?.addEventListener('change',()=>{refresh();update();});
-    form.addEventListener('input',update);form.addEventListener('change',update);form.addEventListener('reset',()=>queueMicrotask(()=>{refresh();update();}));
-    refresh();update();
-  };
-  document.querySelectorAll('[data-mobile-money-form]').forEach(initialiseMobileFunds);
   // Keep the approved compact report controls; a known network supplies its
   // currency. The tenant can still explicitly request All networks.
   document.querySelectorAll('.mobileMoneyFilters [data-momo-report-period]').forEach(period=>{
@@ -443,8 +296,9 @@
       const fromField=form.querySelector('[data-forex-currency="from"]'),toField=form.querySelector('[data-forex-currency="to"]');
       const notice=form.querySelector('[data-forex-rate-notice]'),status=form.querySelector('[data-forex-rate-status]');
       const submit=form.querySelector('[data-forex-save]'),output=form.querySelector('[data-forex-total]');
-      const foreignAccount=form.querySelector('[data-forex-account="from"]'),settlementAccount=form.querySelector('[data-forex-account="to"]');
+      const foreignAccount=form.elements.namedItem('expectedForeignAccountId'),settlementAccount=form.elements.namedItem('expectedSettlementAccountId');
       const direct=Boolean(foreignAccount&&settlementAccount),accountStatus=form.querySelector('[data-forex-account-status]');
+      const operationField=form.elements.namedItem('operation');
       const costCurrency=form.querySelector('[data-forex-cost-currency]');
       if(!rate||!fromField||!toField||!output)return;
       const expiredPairs=new Set((status?.dataset.expiredPairs||'').split(' '));
@@ -458,22 +312,20 @@
         if(!toField.value||toField.selectedOptions[0]?.disabled)
           toField.value=[...toField.options].find(option=>!option.disabled)?.value||'';
       };
-      const matchAccounts=(select,currency)=>{
-        const matching=[...select.options].filter(option=>option.value&&option.dataset.currency===currency);
-        for(const option of select.options){if(option.value)option.hidden=option.disabled=!matching.includes(option);}
-        if(!matching.includes(select.selectedOptions[0])){
-          const defaults=matching.filter(option=>option.dataset.default==='true');
-          select.value=matching.length===1?matching[0].value:defaults.length===1?defaults[0].value:'';
-        }
-        return matching.length>0;
-      };
       const update=()=>{
         const now=Date.now();
+        const operation=operationField?.value||'quote';
         setDestinations();
         const from=fromField.value,to=toField.value;
-        const fromReady=!direct||matchAccounts(foreignAccount,from);
-        const toReady=!direct||matchAccounts(settlementAccount,to);
-        if(accountStatus)accountStatus.textContent=!fromReady||!toReady?'Choose a pair with both money accounts ready. Cash drawers need an open Cash Day.':'';
+        const foreign=fromField.selectedOptions[0]?.dataset,settlement=toField.selectedOptions[0]?.dataset;
+        if(direct){
+          foreignAccount.value=foreign?.accountId||'';
+          settlementAccount.value=settlement?.accountId||'';
+          if(accountStatus)accountStatus.textContent=!from||!to?'':foreign?.accountIssue||settlement?.accountIssue||
+            (operation==='buy'?'Receive into '+foreign.accountName+' · Pay from '+settlement.accountName:
+              'Pay from '+foreign.accountName+' · Receive into '+settlement.accountName);
+        }
+        const accountsReady=!direct||Boolean(foreignAccount.value&&settlementAccount.value);
         if(costCurrency)costCurrency.textContent=label(to);
         const pair=[...rate.options].filter(option=>option.value&&option.dataset.from===from&&option.dataset.to===to);
         const unexpired=pair.filter(option=>expiry(option)>now+minValidityMs);
@@ -490,7 +342,7 @@
           'No '+pairLabel+' is set for this branch.';
         if(status){status.textContent=rate.value?'':problem+(from&&to&&status.dataset.canSet!=='true'?' Ask the owner to update the rate.':'');}
         if(notice)notice.hidden=Boolean(rate.value);
-        if(submit&&!form.hasAttribute?.('aria-busy')&&!form.dataset.operationSaving)submit.disabled=!rate.value||!fromReady||!toReady;
+        if(submit&&!form.hasAttribute?.('aria-busy')&&!form.dataset.operationSaving)submit.disabled=!rate.value||!accountsReady;
         window.clearTimeout?.(timer);
         const nextBoundary=pair.flatMap(item=>[expiry(item)-minValidityMs,expiry(item)]).filter(at=>at>now).sort((a,b)=>a-b)[0];
         if(nextBoundary&&form.isConnected)timer=window.setTimeout?.(()=>{if(form.isConnected)update();}, Math.min(nextBoundary-now+10,2147483647));
@@ -509,7 +361,7 @@
         const inverse=option.dataset.reverse==='true';
         const numerator=source*(inverse?100000000n:scaled)*10n**BigInt(to==='UGX'?0:2);
         const denominator=(inverse?scaled:100000000n)*10n**BigInt(from==='UGX'?0:2);
-        const converted=(numerator+denominator/2n)/denominator,fee=operationMinor(commission?.value||'0',to==='UGX'?0:2),operation=form.elements.namedItem('operation')?.value||'quote';
+        const converted=(numerator+denominator/2n)/denominator,fee=operationMinor(commission?.value||'0',to==='UGX'?0:2);
         const invalidFee=fee===null||fee>converted||operation==='buy'&&fee===converted;
         if(commission&&invalidFee)commission.setCustomValidity(fee===null?'Enter a commission in the settlement currency’s precision.':operation==='buy'?'Commission must leave a positive amount for the customer.':'Commission cannot exceed the quoted settlement amount.');
         if(invalidFee){output.textContent='—';return;}
@@ -517,9 +369,19 @@
       };
       form.addEventListener('input',event=>{if(event.target!==fromField&&event.target!==toField)update();});
       rate.addEventListener('change',update);
-      fromField.addEventListener('change',update);
-      toField.addEventListener('change',update);
-      form.addEventListener('submit',event=>{update();if(!rate.value||validity&&!validity.value){event.preventDefault();rate.reportValidity();}},{capture:true});
+      const changeCurrencies=()=>{
+        const confirmed=form.elements.namedItem('confirmFundsExchanged');
+        if(confirmed)confirmed.checked=false;
+        update();
+      };
+      fromField.addEventListener('change',changeCurrencies);
+      toField.addEventListener('change',changeCurrencies);
+      form.addEventListener('submit',event=>{
+        update();
+        if(!rate.value||validity&&!validity.value||direct&&(!foreignAccount.value||!settlementAccount.value)){
+          event.preventDefault();rate.reportValidity();
+        }
+      },{capture:true});
       form.addEventListener('classicfin:submit-restored',update);
       form.addEventListener('reset',()=>queueMicrotask(update));update();
     }
@@ -528,11 +390,14 @@
   const payoutBindings=new WeakSet();
   const initialisePayoutForm=form=>{
     if(!form?.matches('[data-payout-form]')||payoutBindings.has(form))return;
-    const drawer=form.querySelector('[data-payout-account]');
-    if(!drawer)return;
+    const currency=form.querySelector('[data-payout-currency]');
+    if(!currency)return;
     payoutBindings.add(form);
     const rate=form.elements.namedItem('rateChoice');
-    const rateField=form.querySelector('[data-payout-rate-field]');
+    const selection=form.elements.namedItem('payoutSelection');
+    const account=form.querySelector('[data-payout-account-label]');
+    const quoteRow=form.querySelector('[data-payout-quote-row]');
+    const quoteLabel=form.querySelector('[data-payout-quote-label]');
     const status=form.querySelector('[data-payout-status]');
     const amount=form.querySelector('.sumRow [data-payout-amount]');
     const submit=form.querySelector('[data-payout-submit]');
@@ -543,25 +408,30 @@
     const update=()=>{
       clearTimeout(timer);
       if(!form.isConnected)return false;
-      const now=Date.now(),option=drawer.selectedOptions[0];
+      const now=Date.now(),option=currency.selectedOptions[0];
       const choice=option?.dataset.payoutRate||'',pair=option?.dataset.payoutPair;
+      const side=option?.dataset.payoutRateSide;
+      const rateLabel=side==='buy'?'Buy':side==='sell'?'Sell':'Exchange';
       const expires=Number(option?.dataset.payoutRateExpires);
       const expired=verificationExpires<=now;
       const issue=expired?'PIN verification expired. Check the PIN again.':
-        choice&&expires<=now?'The Buy rate for '+pair+' has expired. Refresh the payout.':
-        choice&&expires<=now+windowMs?'The Buy rate for '+pair+' expires too soon. Refresh the payout.':'';
-      if(rate){rate.value=choice;rateField.hidden=true;}
+        choice&&expires<=now?'The '+rateLabel+' rate for '+pair+' has expired. Refresh the payout.':
+        choice&&expires<=now+windowMs?'The '+rateLabel+' rate for '+pair+' expires too soon. Refresh the payout.':'';
+      if(rate)rate.value=choice;
+      if(selection)selection.value=option?.dataset.payoutSelection||'';
+      if(account)account.textContent=issue?'—':option?.dataset.payoutAccountName||'—';
+      if(quoteRow){quoteRow.hidden=Boolean(issue)||!choice;quoteLabel.textContent=option?.dataset.payoutQuote||'';}
       if(amount)amount.textContent=issue?'—':option?.dataset.payoutAmount||'—';
       status.textContent=issue;
       status.hidden=!issue;
       refresh.hidden=!issue;
-      drawer.setCustomValidity(issue);
-      submit.disabled=Boolean(issue||!drawer.value);
+      currency.setCustomValidity(issue);
+      submit.disabled=Boolean(issue||!currency.value);
       const next=[verificationExpires,expires-windowMs,expires].filter(time=>time>now);
       if(next.length)timer=setTimeout(update,Math.min(...next)-now);
       return !submit.disabled;
     };
-    drawer.addEventListener('change',()=>{
+    currency.addEventListener('change',()=>{
       const confirmed=form.elements.namedItem('confirmPayoutCompleted');
       if(confirmed)confirmed.checked=false;
       update();
@@ -781,7 +651,7 @@
         form.querySelectorAll('[for],[list],[aria-describedby]').forEach(node=>{for(const attribute of ['for','list','aria-describedby']){const value=node.getAttribute(attribute);if(value)node.setAttribute(attribute,value.split(' ').map(id=>ids.get(id)||id).join(' '));}});
         initialiseApprovedFields(form);
         window.ClassicFinPricing?.initialise(form);
-        initialiseMobileMoneyForm(form);
+        window.ClassicFinCurrencyAccount?.initialise(form);
         form.addEventListener('invalid',event=>message(event.target.validationMessage||'Check the highlighted field.',true),true);
         form.addEventListener('submit',async event=>{
           if(event.defaultPrevented)return;
@@ -827,7 +697,7 @@
         if(version!==requestVersion)return;
         const activeSeed=seed?.contains(document.activeElement)?document.activeElement:null;
         const seedFocus=activeSeed?.name?{name:activeSeed.name,start:activeSeed.selectionStart,end:activeSeed.selectionEnd,direction:activeSeed.selectionDirection}:null;
-        formHost.replaceChildren(form);window.ClassicFinDirectory?.initialiseForm(form);initialiseOperationForm(form);initialisePayoutForm(form);initialiseMobileFunds(form);window.ClassicFinMobileQuote?.initialise(form);window.ClassicFinMobileUnified?.initialise(form);message('');
+        formHost.replaceChildren(form);window.ClassicFinDirectory?.initialiseForm(form);initialiseOperationForm(form);initialisePayoutForm(form);window.ClassicFinMobileQuote?.initialise(form);window.ClassicFinMobileUnified?.initialise(form);message('');
         form.dataset.operationLoadedAt=String(Date.now());form.dataset.operationDirty=seed?.dataset.operationDirty==='true'?'true':'false';
         const markDirty=event=>{if(event.target.matches('input:not([type="hidden"]):not([readonly]),select,textarea'))form.dataset.operationDirty='true';};form.addEventListener('input',markDirty);form.addEventListener('change',markDirty);
         const restoredFocus=seedFocus?form.elements.namedItem(seedFocus.name):null;

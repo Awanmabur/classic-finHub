@@ -44,21 +44,16 @@ test('agent transaction shows approved-sheet quotes without additional customer 
 
 test('agent form selects authorized cash and provider float without customer wallet/bank entry',()=>{
  const form=source('src/views/tenant/mobile-money/_entry-form.ejs');
- const template=['_funds-context.ejs','_funds-wallet-account.ejs','_funds-cash-account.ejs']
-  .map(name=>source('src/views/tenant/mobile-money/'+name)).join('\n');
- const scripts=source('public/js/dashboard.js');
+ const template=source('src/views/tenant/mobile-money/_funds-context.ejs');
  const service=source('src/tenant/services/mobileMoney.service.js');
  assert.match(form,/name="paymentMethod" value="Cash"/);
  assert.doesNotMatch(form,/value="Wallet Balance"/);
  assert.doesNotMatch(form,/value="Bank"/);
- assert.match(template,/data-wallet-account-field/);
- assert.match(template,/data-payment-account-field/);
+ assert.match(template,/<input type="hidden" name="walletAccountId" data-wallet-account/);
+ assert.match(template,/<input type="hidden" name="paymentAccountId" data-payment-account/);
  assert.doesNotMatch(template,/data-customer-wallet/);
- assert.match(template,/assignedToOperator/);
- assert.match(scripts,/paymentField.hidden=true/);
- assert.match(scripts,/configuredDrawer=wallet.selectedOptions/);
- assert.match(template,/data-cash-drawer/);
- assert.match(scripts,/walletField.hidden=available.length===1/);
+ assert.match(template,/data-cash-currency/);
+ assert.match(form,/<select[^>]+name="cashCurrency"/);
  assert.match(service,/options.requireFunds===true && values.paymentMethod!=='Cash'/);
 });
 

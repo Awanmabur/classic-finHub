@@ -223,8 +223,9 @@ async function createQuote(conn,tenant,actor,input,{session=null,directTrade=fal
   const active={status:'active',expiresAt:{$gt:new Date(now.getTime()+minRemainingMs)}};
   const sourceSide=v.reverse?rateUnits.oppositeSide(v.operation):v.operation;
   const filter={_id:v.rateId,branchId};
+  // Fence rate replacement or retirement without invalidating other quotes at this price.
   const fenced=await Rate.findOneAndUpdate({...filter,...active,...(v.operation==='quote'?{}:{side:sourceSide})},
-   {$inc:{revision:1}},{session,new:true}).lean();
+   {$inc:{usageSequence:1}},{session,new:true,timestamps:false}).lean();
   const selected=fenced||await Rate.findOne(filter).session(session).lean();
   const rate=selected&&v.reverse?rateUnits.orient(selected,selected.toCurrency,selected.fromCurrency):selected;
   if(!rate||v.operation!=='quote'&&rate.side!==v.operation)
@@ -329,6 +330,9 @@ async function listRates(conn,tenant,actor,{status=null,branchId=null}={}){
  if(branchId){id(branchId);if(scope.branchId&&String(scope.branchId)!==String(branchId))throw fail('Cross-branch rate access forbidden',403);scope.branchId=branchId;}
  return forexRateModel(conn).find({...scope,...(status?{status}:{})}).sort({createdAt:-1,_id:-1}).limit(100).lean();
 }
+async function rateBoard(conn,tenant,actor){
+ return rateUnits.activeRateBoard(await listRates(conn,tenant,actor,{status:'active'}));
+}
 async function expiredRatePairs(conn,branchId){
  return forexRateModel(conn).aggregate([
   {$match:{branchId:new mongoose.Types.ObjectId(id(branchId)),reviewedBy:{$type:'objectId'},
@@ -412,4 +416,4 @@ async function reportRows({conn,filters,scope,dateRange}){
 const unavailable=require('../../utils/unavailableOperation');
 const buy=()=>unavailable('forex currency purchase');const sell=()=>unavailable('forex currency sale');
 module.exports={fail,id,text,currency,rateScaled,minor,converted,convertedWithRate,amountLabel,enabledRate,moduleAccess,operator,reviewer,canSetRate,branchScope,quoteScope,branchFor,
- rateInput,quoteInput,quoteEconomics,proposeRate,decideRate,retireRate,createQuote,decideQuote,cancelQuote,listRates,entryRateChoices,expiredRatePairs,rateReviewQueue,listQuotes,recent,detail,quoteReviewQueue,expireDue,reportRows,buy,sell};
+ rateInput,quoteInput,quoteEconomics,proposeRate,decideRate,retireRate,createQuote,decideQuote,cancelQuote,listRates,rateBoard,entryRateChoices,expiredRatePairs,rateReviewQueue,listQuotes,recent,detail,quoteReviewQueue,expireDue,reportRows,buy,sell};

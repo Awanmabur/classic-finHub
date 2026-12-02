@@ -39,3 +39,41 @@ test('reversed pairs keep the exact original rate and use the opposite buy or se
  const explicit={fromCurrency:'UGX',toCurrency:'USD',side:'sell',rateDecimal:'0.000271'};
  assert.deepEqual(rate.reciprocalPairs([saved,explicit]),[saved,explicit]);
 });
+
+test('current rate boards derive reversals within the same branch and keep explicit prices',()=>{
+ const now=new Date('2026-01-01T12:00:00Z');
+ const stored={_id:'kampala',branchId:'kampala',fromCurrency:'USD',toCurrency:'UGX',side:'buy',rateDecimal:'3700',status:'active',expiresAt:'2026-01-02T12:00:00Z'};
+ const other={...stored,_id:'jinja',branchId:'jinja',rateDecimal:'4000'};
+ const direct={...stored,_id:'kampala-sell',fromCurrency:'UGX',toCurrency:'USD',side:'sell',rateDecimal:'0.000271'};
+ const expired={...other,_id:'jinja-expired',fromCurrency:'UGX',toCurrency:'USD',side:'sell',expiresAt:now};
+ const malformed={...other,_id:'invalid',fromCurrency:'SSP',rateDecimal:'0.00000000'};
+ const board=rate.activeRateBoard([stored,other,direct,expired,malformed],now);
+ assert.deepEqual(board.slice(0,3),[stored,other,direct]);
+ assert.equal(board.length,4);
+ assert.deepEqual(board[3],rate.orient(other,'UGX','USD'));
+});
+
+test('remittance can convert with its only live approved price in the reverse direction',async()=>{
+ const {find,findConversion}=require('../src/tenant/services/exchangeRateAvailability.service');
+ const now=new Date('2026-01-01T12:00:00Z');
+ const stored={_id:'usd-to-ugx',branchId:'main',fromCurrency:'USD',toCurrency:'UGX',side:'buy',rateDecimal:'3700',status:'active',expiresAt:'2026-01-02T12:00:00Z'};
+ const rows=[stored,{...stored,branchId:'other',fromCurrency:'UGX',toCurrency:'USD',rateDecimal:'0.001'}];
+ const conn={models:{ForexRateV1:{find(filter){
+  return {sort(){return this;},limit(){return this;},session(){return this;},
+   lean:async()=>rows.filter(row=>['branchId','fromCurrency','toCurrency','side'].every(key=>row[key]===filter[key]))};
+ }}}};
+ const direction={branchId:'main',fromCurrency:'UGX',toCurrency:'USD',now};
+ assert.equal((await find(conn,{...direction,side:'buy'})).status,'missing','an explicit Buy requires a Buy price');
+ const conversion=await findConversion(conn,direction);
+ assert.equal(conversion.status,'active');
+ assert.equal(conversion.rate.side,'sell');
+ assert.equal(conversion.rate.reciprocal,true);
+ assert.equal(rate.convert(3700n,'UGX','USD',conversion.rate),100n);
+ const direct={...stored,_id:'ugx-to-usd',fromCurrency:'UGX',toCurrency:'USD',rateDecimal:'0.00025'};
+ rows.push(direct);
+ assert.equal((await findConversion(conn,direction)).rate._id,direct._id);
+ direct.expiresAt=now;
+ assert.equal((await findConversion(conn,direction)).rate._id,stored._id);
+ stored.expiresAt=new Date(now.getTime()+30_000);
+ assert.equal((await findConversion(conn,{...direction,minRemainingMs:60_000})).status,'expiring');
+});

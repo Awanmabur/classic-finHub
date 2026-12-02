@@ -4,6 +4,7 @@
  const rates=data.fxRates||[];
  const issues=data.rateIssues||[];
  const eligible=verified&&accounts.length>0;
+ const preferred=accounts[0];
  const label=code=>code==='KES'?'KSH':code;
 %>
 <section class="view show">
@@ -16,6 +17,7 @@
     <input type="hidden" name="phase" value="<%= verified?'request':'check' %>">
     <input type="hidden" name="idempotencyKey" value="<%= data.idempotencyKey %>">
     <% if(verified){ %><input type="hidden" name="verificationToken" value="<%= data.verificationToken %>"><% } %>
+    <% if(eligible){ %><input type="hidden" name="payoutSelection" value="<%= preferred.payoutSelection %>"><input type="hidden" name="rateChoice" value="<%= preferred.rateChoice||'' %>"><% } %>
     <div class="formSection">
      <div class="formSectionTitle">Payout verification</div>
      <div class="row2">
@@ -34,35 +36,30 @@
       </details>
      <% } %>
      <% if(verified){ %>
-      <label class="field">Payout account
-       <select class="control" name="payoutAccountId" data-payout-account <%= eligible?'required':'disabled' %>>
-        <% if(!eligible){ %><option value="">No payout account available</option><% } %>
-        <% accounts.forEach(account=>{ %>
-         <option value="<%= account._id %>" data-payout-amount="<%= account.payoutAmount %>"
+      <label class="field">Payout currency
+       <select class="control" name="payoutCurrency" data-payout-currency <%= eligible?'required':'disabled' %>>
+        <% if(!eligible){ %><option value="">No payout currency available</option><% } %>
+        <% accounts.forEach(account=>{
+         const rate=rates.find(rate=>rate.toCurrency===account.currency);
+         const display=rate&&data.rateDisplay(rate.rateDecimal,rate.fromCurrency);
+         const quote=display?display.text+(rate.reciprocal?' ≈ ':' = ')+display.rate+' '+label(account.currency):''; %>
+         <option value="<%= account.currency %>" data-payout-amount="<%= account.payoutAmount %>"
+          data-payout-selection="<%= account.payoutSelection %>" data-payout-account-name="<%= account.name %>"
           data-payout-pair="<%= account.ratePair||'' %>" data-payout-rate="<%= account.rateChoice||'' %>"
-          data-payout-rate-expires="<%= account.rateExpiresAt||'' %>"><%= account.name %> · <%= account.kind==='wallet'?'Wallet':'Cash' %> · <%= account.payoutAmount %></option>
+          data-payout-rate-side="<%= account.rateSide||'' %>" data-payout-quote="<%= quote %>"
+          data-payout-rate-expires="<%= account.rateExpiresAt||'' %>"><%= label(account.currency) %></option>
         <% }) %>
        </select>
       </label>
       <% if(issues.length){ %><ul class="workspaceIssueList"><% issues.forEach(issue=>{ %><li><%= issue %></li><% }) %></ul><% } %>
       <% if(!eligible&&!issues.length){ %><p class="workspaceNote">Set up a reconciled cash drawer or wallet in an enabled payout currency.</p><% } %>
-      <% if(rates.length&&eligible){ %>
-       <label class="field" data-payout-rate-field>Currency conversion rate
-        <select class="control" name="rateChoice">
-         <option value="">Pay in the collected currency</option>
-         <% rates.forEach(rate=>{ const display=data.rateDisplay(rate.rateDecimal,rate.fromCurrency); %>
-          <option value="<%= rate._id %>:<%= rate.revision %>:<%= rate.rateDecimal %>" <%= accounts[0].rateChoice===String(rate._id)+':'+rate.revision+':'+rate.rateDecimal?'selected':'' %>><%= label(rate.fromCurrency) %> → <%= label(rate.toCurrency) %> · Buy · <%= display.text %> <%= rate.reciprocal?'≈':'=' %> <%= display.rate %> <%= label(rate.toCurrency) %></option>
-         <% }) %>
-        </select>
-       </label>
-      <% } %>
       <div class="workspaceNote" role="status" data-payout-status hidden></div>
       <a class="btn" href="/tenant/funded/payout" data-payout-refresh hidden>Refresh payout</a>
       <% if(eligible){ %>
        <label class="field">Payout note<textarea class="control" name="note" maxlength="400" minlength="12" required placeholder="Record the payment and receiver verification"></textarea></label>
        <label class="field">Payout reference<input class="control" name="evidenceReference" minlength="5" maxlength="120" required placeholder="Cash voucher or provider transaction reference"></label>
        <label class="field"><input type="checkbox" name="confirmRecipientVerified" value="yes" required> I verified the receiver’s identity against the transfer details and PIN.</label>
-       <label class="field"><input type="checkbox" name="confirmPayoutCompleted" value="yes" required> I paid the receiver the displayed amount from the selected account.</label>
+       <label class="field"><input type="checkbox" name="confirmPayoutCompleted" value="yes" required> I paid the receiver the displayed amount from the account shown.</label>
       <% } %>
      <% } %>
     </div>
@@ -71,7 +68,11 @@
      <div class="sumRow"><span>Match</span><b><%= data.verification?.receiverName||'—' %></b></div>
      <% if(verified&&data.verification.receiverPhone){ %><div class="sumRow"><span>Receiver phone</span><b><%= data.verification.receiverPhone %></b></div><% } %>
      <div class="sumRow"><span>Collected amount</span><b><%= data.source?(typeof formatMoneyMinor==='function'?formatMoneyMinor(data.source.amountMinor,data.source.currency):data.source.amountMinor+' '+label(data.source.currency)):'—' %></b></div>
-     <% if(eligible){ %><div class="sumRow"><span>Amount to pay</span><b data-payout-amount><%= accounts[0].payoutAmount %></b></div><% } %>
+     <% if(eligible){ %>
+      <div class="sumRow"><span>Account</span><b data-payout-account-label><%= preferred.name %></b></div>
+      <div class="sumRow"><span>Amount to pay</span><b data-payout-amount><%= preferred.payoutAmount %></b></div>
+      <div class="sumRow" data-payout-quote-row hidden><span>Exchange rate</span><b data-payout-quote-label></b></div>
+     <% } %>
      <div class="sumRow"><span>Status</span><b><%= verified?'PIN verified':'Check PIN and sender phone' %></b></div>
     </div>
     <div class="rowBtns">

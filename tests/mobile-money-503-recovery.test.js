@@ -25,6 +25,7 @@ test('offline client reconciles committed financial POST before uncertain failur
 });
 test('readiness enforces cashier, cash shift, ledger integrity, active branch rates and explicit posting switch',()=>{
  const routes=read('src/tenant/routes/mobileMoneyWorkspace.routes.js');
+ const funds=read('src/tenant/services/mobileMoneyFunds.service.js');
  const view=read('src/views/tenant/mobile-money/readiness.ejs');
  const entry=read('src/views/tenant/mobile-money/entry.ejs');
  assert.match(routes,/assertBookIntegrity\(req\.tenantDb,null,account\)/);
@@ -34,7 +35,7 @@ test('readiness enforces cashier, cash shift, ledger integrity, active branch ra
  assert.match(routes,/buyRateReady:rateBuy,sellRateReady:rateSell/);
  assert.match(routes,/cashInReady:shiftVerified/);
  assert.match(routes,/cashOutReady:shiftVerified/);
- assert.match(routes,/if\(!drawer\?\.postingReady\)blockers\.push/);
+ assert.match(funds,/ready\(account\)&&account\.postingReady/);
  assert.match(view,/Actual transaction readiness/);
  assert.match(view,/data\.readiness\.transactionPairs/);
  assert.match(entry,/href="\/tenant\/mobile-money\/readiness"/);

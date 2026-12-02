@@ -93,19 +93,23 @@ async function run(){
  await assert.rejects(loan.disburse(conn,tenant,banker,issued.loan._id,{accountId:fmt(fund._id),
   reference:'BANK-LOAN-UNAUTHORIZED-'+nonce}),e=>e.status===403);
  assert.equal((await loanModel.models(conn).loan.findById(issued.loan._id)).status,'requested');
- const loanLive=await loan.disburse(conn,tenant,manager,issued.loan._id,{accountId:fmt(fund._id),
+ await assert.rejects(loan.disburse(conn,tenant,manager,issued.loan._id,{expectedCurrencyAccountId:fmt(alternateBranch._id),
+  reference:'BANK-LOAN-DISB-'+nonce}),e=>e.status===409&&/account changed/.test(e.message));
+ assert.equal(await balance(),100000n,'A stale account cannot disburse the loan');
+ const loanLive=await loan.disburse(conn,tenant,manager,issued.loan._id,{expectedCurrencyAccountId:fmt(fund._id),
   reference:'BANK-LOAN-DISB-'+nonce});
  assert.equal(loanLive.status,'active');
  assert.equal(await balance(),80000n,'Disbursement subtracts actual bank funds');
  await assert.rejects(loan.disburse(conn,tenant,manager,issued.loan._id,{accountId:fmt(fund._id),
   reference:'BANK-LOAN-DISB-'+nonce}),e=>e.status===409);
  assert.equal(await balance(),80000n,'Retried disbursement cannot deduct funds again');
- const repayInput={idempotencyKey:random(),accountId:fmt(fund._id),amount:'11000',
+ const repayInput={idempotencyKey:random(),expectedCurrencyAccountId:fmt(fund._id),amount:'11000',
   reference:'BANK-LOAN-REPAY-'+nonce};
  const repayment=await loan.repay(conn,tenant,owner,issued.loan._id,repayInput);
  assert.equal(String(repayment.payment.interestMinor),'1000','Interest collected separately');
  assert.equal(String(repayment.payment.principalMinor),'10000');
  assert.equal((await loan.repay(conn,tenant,owner,issued.loan._id,repayInput)).duplicate,true);
+ await assert.rejects(loan.repay(conn,tenant,owner,issued.loan._id,{...repayInput,expectedCurrencyAccountId:fmt(alternateBranch._id)}),e=>e.status===409);
  assert.equal(await balance(),91000n);
  await assert.rejects(loan.repay(conn,tenant,banker,issued.loan._id,{...repayInput,
   idempotencyKey:random(),amount:'12000'}),e=>e.status===409);
@@ -119,14 +123,16 @@ async function run(){
  const alternateAirtimeProduct=await air.createProduct(conn,tenant,alternateManager,{network:'MTN',name:'MTN 2000',
   denomination:'2000',cost:'1200',price:'2000',currency:'UGX'});
  const stockInput={idempotencyKey:random(),network:'MTN',currency:'UGX',
-  cost:'6000',accountId:fmt(fund._id),reference:'MTN-STOCK-INVOICE-'+nonce};
+  cost:'6000',expectedCurrencyAccountId:fmt(fund._id),reference:'MTN-STOCK-INVOICE-'+nonce};
  const purchase=await air.purchase(conn,tenant,owner,stockInput);
  assert.equal(purchase.duplicate,false);
  assert.equal((await air.purchase(conn,tenant,owner,stockInput)).duplicate,true);
  assert.equal(await balance(),95000n);
  const saleInput={idempotencyKey:random(),productId:fmt(product._id),phone:'+211912345678',
-  accountId:fmt(fund._id),reference:'MTN-DELIVERY-'+nonce,deliveryConfirmed:'yes'};
+  expectedCurrencyAccountId:fmt(fund._id),reference:'MTN-DELIVERY-'+nonce,deliveryConfirmed:'yes'};
  await assert.rejects(air.sell(conn,tenant,momo,{...saleInput,deliveryConfirmed:''}),e=>e.status===409);
+ await assert.rejects(air.sell(conn,tenant,momo,{...saleInput,expectedCurrencyAccountId:''}),e=>e.status===409&&/account changed/.test(e.message));
+ assert.equal(await balance(),95000n,'An unavailable account shown at form load cannot silently switch');
  const sale=await air.sell(conn,tenant,momo,saleInput);
  assert.equal(String(sale.record.profitMinor),'400');
  assert.equal((await air.sell(conn,tenant,momo,saleInput)).duplicate,true);

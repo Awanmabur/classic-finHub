@@ -52,7 +52,7 @@ test('forex entry reads its own approved rate board without quotations or approv
  const {spec,data}=await forms.context({models:{ForexRateV1:Rate}},tenant(),{...owner,viewBranchId:destination._id},branch,'forex_buy');
  assert.equal(data.workspaceOperation,'buy');
  assert.equal(spec.action,'/tenant/forex/exchanges');
- assert.deepEqual(data.forexAccounts,[wallet]);
+ assert.deepEqual(data.forexCurrencyAccounts[wallet.currency],{status:'ready',account:{id:String(wallet._id),name:wallet.name}});
  assert.deepEqual(data.rates,[rate,{...rate,fromCurrency:'UGX',toCurrency:'USD',side:'buy',
   rateDecimal:'0.00025',sourceRateDecimal:'4000',reciprocal:true}]);
  assert.deepEqual(data.expiredPairs,[expired,{fromCurrency:'USD',toCurrency:'SSP',side:'sell',reciprocal:true}]);

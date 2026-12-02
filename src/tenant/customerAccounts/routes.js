@@ -85,16 +85,16 @@ module.exports=function customerAccountsRoutes({renderTenant}){
   const record=await service.accountDetail(req.tenantDb,req.tenant,req.user,req.params.id);
   const canRecordDeposit=canDeposit(req)&&operatingBranchId(req)===String(record.branchId)&&record.status==='active'&&record.customer?.status==='active';
   const depositOpen=req.query.action==='deposit';
-  const [activity,deposits,depositAccounts,canCorrectNumber,ownerPendingMovements]=await Promise.all([
+  const [activity,deposits,depositFunds,canCorrectNumber,ownerPendingMovements]=await Promise.all([
    service.movements(req.tenantDb,req.tenant,req.user,{accountId:String(record._id)}),
    depositActivity(req,record),
-   canRecordDeposit&&depositOpen?deposit.options(req.tenantDb,req.tenant,req.user,record):[],
+   canRecordDeposit&&depositOpen?deposit.options(req.tenantDb,req.tenant,req.user,record):null,
    hasPermission(req.user,'accounts.manage')&&record.status!=='closed'?service.unusedAccountNumber(req.tenantDb,record):false,
    deposit.pendingForOwner(req.tenantDb,req.tenant,req.user,{branchId:String(record.branchId),customerAccountId:String(record._id)})
   ]);
-  const pricingContext=depositAccounts.length?await require('../pricing/presentation').context(req.tenantDb,req.tenant,req.operationBranch,'banking'):[];
+  const pricingContext=depositFunds?.account?await require('../pricing/presentation').context(req.tenantDb,req.tenant,req.operationBranch,'banking'):[];
   renderTenant(req,res,'customer-accounts/account',record.customer?.name||'Customer account',record.accountNumber,{
-   ...common(req),record,activity,deposits,depositAccounts,canRecordDeposit,pricingContext,ownerPendingMovements,ownerPosts:req.user.role==='Tenant Owner',
+   ...common(req),record,activity,deposits,depositFunds,canRecordDeposit,pricingContext,ownerPendingMovements,ownerPosts:req.user.role==='Tenant Owner',
    operatingBranchId:operatingBranchId(req),depositOpen,canCorrectNumber,
    formRecord:record,formKind:'account',customerChoices:[]
   });

@@ -4,7 +4,7 @@
    const actualForexCurrencies=[...new Set((data.currencyChoices||[]).map(option=>option.code))];
    const directExchange=['buy','sell'].includes(data.workspaceOperation);
    const proposalCurrencies=[...actualForexCurrencies,...(actualForexCurrencies.includes('EUR')?[]:['EUR'])];
-   const approvedForexRates=(data.rates||[]).filter(rate=>!rate.sourceRateDecimal&&rate.status==='active'&&new Date(rate.expiresAt)>new Date()); %>
+   const approvedForexRates=(data.rates||[]).filter(rate=>rate.status==='active'&&new Date(rate.expiresAt)>new Date()); %>
 <section class="view show">
  <%- include('../../partials/operation-branch', {currentBranch, branchProblem, user}) %>
  <%- include('../partials/module-finance',{moduleKey:'forex'}) %>
@@ -36,7 +36,7 @@
   </div></form><% } %>
  <div class="rowBtns"><a class="btn" href="<%= data.showRetiredRates?'/tenant/forex':'/tenant/forex?rates=retired' %>"><%= data.showRetiredRates?'Hide retired rates':'View retired rates' %></a></div>
  <% if(approvedForexRates.length){ %>
- <section class="card"><div class="cardHead"><b>Approved rate board</b><span>Provider verification not automatic</span></div><div class="cardBody tableWrap"><table><thead><tr><th>Pair</th><th>Purpose</th><th>Rate</th><th>State</th><th>Expires UTC</th><% if(data.canPropose){ %><th>Actions</th><% } %></tr></thead><tbody><% approvedForexRates.forEach(r=>{ %><tr><td><%= r.fromCurrency %> → <%= r.toCurrency %></td><td><%= r.side==='buy'?'Buy':r.side==='sell'?'Sell':'Indicative' %></td><td><% const rd=data.rateDisplay(r.rateDecimal,r.fromCurrency); %><%= rd.text %> = <%= rd.rate %> <%= r.toCurrency %></td><td><%= r.status %></td><td><%= new Date(r.expiresAt).toISOString().slice(0,16).replace('T',' ') %></td><% if(data.canPropose){ %><td><% if(String(r.branchId)===String(currentBranchId)){ %>
+ <section class="card"><div class="cardHead"><b>Approved rate board</b><span>Provider verification not automatic</span></div><div class="cardBody tableWrap"><table><thead><tr><th>Pair</th><th>Purpose</th><th>Rate</th><th>State</th><th>Expires UTC</th><% if(data.canPropose){ %><th>Actions</th><% } %></tr></thead><tbody><% approvedForexRates.forEach(r=>{ %><tr><td><%= r.fromCurrency %> → <%= r.toCurrency %></td><td><%= r.side==='buy'?'Buy':r.side==='sell'?'Sell':'Indicative' %></td><td><% const rd=data.rateDisplay(r.rateDecimal,r.fromCurrency); %><%= rd.text %> <%= r.reciprocal?'≈':'=' %> <%= rd.rate %> <%= r.toCurrency %></td><td><%= r.reciprocal?'Reverse rate':r.status %></td><td><%= new Date(r.expiresAt).toISOString().slice(0,16).replace('T',' ') %></td><% if(data.canPropose){ %><td><% if(!r.reciprocal&&String(r.branchId)===String(currentBranchId)){ %>
   <a class="btn" href="#forexRateProposalForm" data-replace-forex-rate data-from="<%= r.fromCurrency %>" data-to="<%= r.toCurrency %>" data-side="<%= r.side %>" data-rate="<%= r.rateDecimal %>">Replace rate</a>
   <% if(data.canRateReview){ %><details class="forexRetireAction"><summary>Retire</summary><form method="post" action="/tenant/forex/rates/<%= r._id %>/retire"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><label class="field">Reason<textarea class="control" name="note" minlength="12" maxlength="400" rows="2" required placeholder="Reason to remove this rate from active use"></textarea></label><button class="btn" type="submit">Retire rate</button></form></details><% } %>
   <% } %></td><% } %></tr><% }) %></tbody></table></div></section>

@@ -1,21 +1,11 @@
-<% const funds=data.funds||{wallets:[],paymentAccounts:[]};
-   // Show actual branch accounts to permitted owners even if another cashier owns
-   // them, but never allow posting against another operator's custody.
-   const walletOptions=funds.wallets||[];
-   const ownWallet=w=>(w.assignedToOperator||w.shared);
-   const readyWallet=w=>ownWallet(w)&&w.state==='active'&&w.reconciliation==='matched'&&w.expectedMinor!==null;
-   const availableWallets=walletOptions.filter(readyWallet); %>
-<div class="row2" data-mobile-funds>
- <input type="hidden" name="walletFeePolicy" data-wallet-fee-policy disabled>
-
- <% const fundsDirection=typeof entryOperation==='string'&&entryOperation==='cash_in'?'cash_in':'cash_out';
-    const walletLocals={walletOptions,readyWallet,ownWallet,availableWallets,entryOperation:fundsDirection};
-    const cashLocals={funds,entryOperation:fundsDirection}; %>
- <% if(fundsDirection==='cash_in'){ %>
- <%- include('_funds-cash-account',cashLocals) %>
- <%- include('_funds-wallet-account',walletLocals) %>
- <% }else{ %>
- <%- include('_funds-wallet-account',walletLocals) %>
- <%- include('_funds-cash-account',cashLocals) %>
- <% } %>
+<input type="hidden" name="walletAccountId" data-wallet-account value="<%= initialFunds?.wallet?.id||'' %>">
+<input type="hidden" name="paymentAccountId" data-payment-account value="<%= initialFunds?.cash?.id||'' %>">
+<input type="hidden" name="walletFeePolicy" data-wallet-fee-policy value="<%= initialFunds?.wallet?.feeTreatment||'' %>">
+<div hidden data-momo-funds-map>
+ <% (data.funds?.entryPairs||[]).forEach(({network,currency,cashCurrency,wallet,cash,issue})=>{ %>
+  <span data-momo-funds-choice data-network="<%= network %>" data-currency="<%= currency %>"
+   data-cash-currency="<%= cashCurrency %>" data-wallet-id="<%= wallet?.id||'' %>" data-cash-id="<%= cash?.id||'' %>"
+   data-wallet-minor="<%= wallet?.expectedMinor||'' %>" data-cash-minor="<%= cash?.expectedMinor||'' %>"
+   data-fee-treatment="<%= wallet?.feeTreatment||'' %>" data-issue="<%= issue %>"></span>
+ <% }) %>
 </div>

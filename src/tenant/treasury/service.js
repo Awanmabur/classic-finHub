@@ -57,13 +57,20 @@ async function access(conn,tenant,actor,{permission='treasury.view',session=null
 function scope(actor){return ['Tenant Owner','Auditor'].includes(actor.role)?require('../services/branchView.service').readScope(actor):{branchId:oid(actor.branchId,'assigned branch')};}
 function moduleForKind(kind){return ({wallet:'mobile_money',forex_stock:'forex',transfer_clearing:'money_transfer'})[kind]||'shared';}
 function normalSide(kind){return kind==='transfer_clearing'?'credit':'debit';}
-function canSee(account,authorization){return (account.moduleKey==='shared'||(authorization.underlyingModules||authorization.modules).includes(account.moduleKey))&&
+// Provider setup remains scoped to Mobile Money. Other authorized operations
+// can use the same branch wallet as a payment account.
+function canUsePaymentWallet(account,sourceType){
+ return account.kind==='wallet'&&account.moduleKey==='mobile_money'&&sourceType!=='mobile_money'&&SOURCES.includes(sourceType);
+}
+function canSee(account,authorization,paymentSource=null){return (account.moduleKey==='shared'||
+ (authorization.underlyingModules||authorization.modules).includes(account.moduleKey)||
+ (authorization.modules.includes(paymentSource)&&canUsePaymentWallet(account,paymentSource)))&&
  (REVIEW_ROLES.includes(authorization.actor.role)||authorization.actor.role==='Auditor'||!account.operatorId||String(account.operatorId)===authorization.actor.id);}
 async function selectedBranch(conn,authorization,session=null){const Branch={findOne:query=>core.branchModel(conn).findOne(query).session(session),find:query=>core.branchModel(conn).find(query).session(session)};return resolveTransactionBranch(conn,authorization.actor,{}, {Branch});}
-async function loadAccount(conn,authorization,accountId,{session=null,fence=false}={}){
+async function loadAccount(conn,authorization,accountId,{session=null,fence=false,paymentSource=null}={}){
  const filter={_id:oid(accountId,'funds account'),tenantId:authorization.tenant._id,...scope(authorization.actor)};
  const q=fence?models(conn).account.findOneAndUpdate(filter,{$inc:{revision:1}},{session,new:true}):models(conn).account.findOne(filter).session(session);
- const account=await q.lean();if(!account||!canSee(account,authorization))throw fail('Funds account not found in your permitted scope',404);return account;
+ const account=await q.lean();if(!account||!canSee(account,authorization,paymentSource))throw fail('Funds account not found in your permitted scope',404);return account;
 }
 async function transaction(conn,handler){const session=await conn.startSession();try{let result;await session.withTransaction(async()=>{result=await handler(session);},{readConcern:{level:'snapshot'}});return result;}finally{await session.endSession();}}
 async function audit(conn,session,actor,action,targetId,metadata){await core.auditEventModel(conn).create([{action,actorId:actor.id,targetId,metadata}],{session});}
@@ -641,11 +648,13 @@ async function applyMovements(conn,session,authorization,input,internal={}){
  const occurredAt=value.occurredAt?new Date(value.occurredAt):new Date(),batchId=new mongoose.Types.ObjectId(),accounts=new Map(),updates=[],linesByCurrency=new Map();
  const drawerOptions={allowDisputed:current.historicalCorrection,allowNoActiveShift:Boolean(internal.allowSuspense||internal.ownerCapital)};
  const addLine=(currency,accountCode,side,amountMinor)=>{if(!linesByCurrency.has(currency))linesByCurrency.set(currency,[]);linesByCurrency.get(currency).push({accountCode,side,amountMinor:String(amountMinor)});};
+ const paymentSource=internal.momoFx?'mobile_money':value.sourceType;
  for(const leg of value.legs){
   const account=await Account.findOneAndUpdate({_id:leg.accountId,tenantId:current.tenant._id,branchId:value.branchId},{$inc:{revision:1}},{session,new:true}).lean();
-  if(!account||!canSee(account,current))throw fail('A funds account is unavailable or outside your scope',404);
+  if(!account||!canSee(account,current,paymentSource))throw fail('A funds account is unavailable or outside your scope',404);
   if(!current.historicalCorrection)require('../services/branchCurrency.service').resolve(current.operatingBranch,account.currency);
-  if(!current.branchTransfer&&!internal.reversesBatchId&&value.sourceType!=='treasury_adjustment'&&account.moduleKey!=='shared'&&!hasModuleForUser(current.tenant,current.operatingActor,account.moduleKey))throw fail('The originating operator no longer has access to this underlying funds module',403);
+  if(!current.branchTransfer&&!internal.reversesBatchId&&value.sourceType!=='treasury_adjustment'&&account.moduleKey!=='shared'&&
+   !canUsePaymentWallet(account,paymentSource)&&!hasModuleForUser(current.tenant,current.operatingActor,account.moduleKey))throw fail('The originating operator no longer has access to this underlying funds module',403);
   if(current.branchTransfer&&account.kind!=='transfer_clearing')throw fail('Only the collected transfer payable can be reclassified',403);
   if(account.operatorId&&String(account.operatorId)!==current.operatingActor.id&&!internal.ownerCapital)throw fail('Use the actual account assigned to the originating operator',403);
   if(account.openingBalanceMinor===null||!account.openingApprovedAt)throw fail(`Independently approve the actual opening balance for ${account.name} first`,409);
@@ -702,12 +711,12 @@ async function postCrossCurrencyTransferPayout(conn,session,authorization,execut
   !require('../services/fundedOperations.service').sourceMatches(execution,source))
   throw fail('Collected transfer or cross-currency payout snapshot was changed',409);
  const exchangeRates=require('../services/exchangeRateAvailability.service');
- const direction={branchId:execution.branchId,fromCurrency:source.currency,toCurrency:fx.targetCurrency,side:'buy'};
+ const direction={branchId:execution.branchId,fromCurrency:source.currency,toCurrency:fx.targetCurrency,side:fx.rateSide||'buy'};
  if(new Date(fx.rateExpiresAt)<=new Date())throw exchangeRates.problem('expired',direction);
- const {status,rate}=await exchangeRates.find(conn,{...direction,session});
+ const {status,rate}=await exchangeRates.findConversion(conn,{...direction,session});
  if(status!=='active')throw exchangeRates.problem(status,direction);
  if(String(rate._id)!==String(fx.rateId)||rate.rateDecimal!==fx.rateDecimal||rate.revision!==fx.rateVersion||
-  rate.sourceRateDecimal!==fx.rateSourceDecimal)
+  rate.sourceRateDecimal!==fx.rateSourceDecimal||rate.side!==direction.side)
   throw exchangeRates.problem('changed',direction);
  const amount=require('../services/forex.service').convertedWithRate(BigInt(String(source.amountMinor)),rate);
  if(amount!==BigInt(String(fx.payoutMinor)))throw fail('Payout currency calculation or rate snapshot changed',409);
@@ -807,7 +816,7 @@ async function findOperatingAccounts(conn,tenant,actor,{branchId=null,moduleKey=
  if(branchId){if(filter.branchId&&String(filter.branchId)!==String(branchId))throw fail('Cross-branch funds account access denied',403);filter.branchId=oid(branchId);}
  if(currency){if(!currencyCodes.includes(currency))throw fail('Unsupported funds account currency');filter.currency=currency;}
  const rows=await models(conn).account.find(filter).sort({branchId:1,kind:1,code:1}).limit(501).session(session).lean();if(rows.length>500)throw fail('Narrow the funds account branch or currency filters',422);
- return rows.filter(account=>canSee(account,current));
+ return rows.filter(account=>canSee(account,current,moduleKey));
 }
 async function assertBookIntegrity(conn,session,account){
  if(account.openingBalanceMinor===null)return;
@@ -1044,4 +1053,4 @@ async function reconcileOwnerBalance(conn,tenant,actor,accountId,input={}){
  await ensure(conn);
  return transaction(conn,session=>reconcileOwnerObservationInSession(conn,session,{tenant,actor},input.observationId,input,{accountId:scopedAccountId}));
 }
-module.exports={recordOwnerBalanceCheck,reconcileOwnerBalance,reconcileOwnerObservationInSession,addCapital,postCrossCurrencyTransferPayout,postBranchTransferPayout,models,ensure,access,loadAccount,createAccount,configureAccount,archiveUnusedAccount,restoreArchivedAccount,closeSettledAccount,assertSettledAccountClosable,archiveUnusedWallet,assertUnusedAccountArchivable,assertUnusedWalletArchivable,validateAccount,requestObservation,requestObservationInSession,confirmOwnerOpening,reviewObservation,reviewObservationInSession,applyMovements,reverseMovements,ensureCounterAccount,findAccount,findOperatingAccounts,balanceSnapshot,accountDetail,reviewQueue,canReviewBalance,canReviewAdjustment,requestAdjustment,reviewAdjustment,expectedAt,assertBookIntegrity,format,major,signedMinor,normalizeMovement,parseObservation,scope,moduleForKind,normalSide,fail,KINDS,NETWORKS};
+module.exports={recordOwnerBalanceCheck,reconcileOwnerBalance,reconcileOwnerObservationInSession,addCapital,postCrossCurrencyTransferPayout,postBranchTransferPayout,models,ensure,access,loadAccount,canUsePaymentWallet,createAccount,configureAccount,archiveUnusedAccount,restoreArchivedAccount,closeSettledAccount,assertSettledAccountClosable,archiveUnusedWallet,assertUnusedAccountArchivable,assertUnusedWalletArchivable,validateAccount,requestObservation,requestObservationInSession,confirmOwnerOpening,reviewObservation,reviewObservationInSession,applyMovements,reverseMovements,ensureCounterAccount,findAccount,findOperatingAccounts,balanceSnapshot,accountDetail,reviewQueue,canReviewBalance,canReviewAdjustment,requestAdjustment,reviewAdjustment,expectedAt,assertBookIntegrity,format,major,signedMinor,normalizeMovement,parseObservation,scope,moduleForKind,normalSide,fail,KINDS,NETWORKS};

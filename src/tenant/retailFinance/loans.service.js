@@ -141,7 +141,8 @@ async function review(conn,tenant,actor,loanId,input){
  });
 }
 async function disburse(conn,tenant,actor,loanId,input){
- const id=F.oid(loanId,'loan'),evidence=F.clean(input.reference,'disbursement evidence reference',6,120),accountId=F.oid(input.accountId,'funding account');
+ const id=F.oid(loanId,'loan'),evidence=F.clean(input.reference,'disbursement evidence reference',6,120);
+ const selection=F.fundInput(input,'funding account');
  await Promise.all([ensure(conn),require('../treasury/models').ensure(conn)]);
  return F.transact(conn,async session=>{
   const current=await F.access(conn,tenant,actor,'loans','loans.disburse',session);
@@ -155,7 +156,7 @@ async function disburse(conn,tenant,actor,loanId,input){
    .select('termDays').session(session).lean();
   if(!product)throw F.fail('The original loan terms are unavailable',409);
   const auth=await treasury.access(conn,current.tenant,current.actor,{permission:'treasury.observe',session,fence:true,sourceType:'loans'});
-  const fund=await F.funds(conn,auth,accountId,record.branchId,record.currency,session);
+  const fund=await F.funds(conn,auth,'loans',selection,record.branchId,record.currency,session);
   const principal=String(record.principalMinor),receivable=await treasury.ensureCounterAccount(conn,session,{
    tenantId:current.tenant._id,branchId:record.branchId,currency:record.currency,purpose:'loan_receivable',actorId:current.actor.id});
   const posted=await treasury.applyMovements(conn,session,auth,{sourceType:'loans',sourceRef:'LOAN:'+id+':DISBURSE',
@@ -173,8 +174,10 @@ async function disburse(conn,tenant,actor,loanId,input){
  });
 }
 async function repay(conn,tenant,actor,loanId,input){
- const id=F.oid(loanId,'loan'),key=F.uuid(input.idempotencyKey),accountId=F.oid(input.accountId,'receiving account');
+ const id=F.oid(loanId,'loan'),key=F.uuid(input.idempotencyKey),selection=F.fundInput(input,'receiving account');
  const reference=F.clean(input.reference,'verified repayment evidence',6,120);
+ const requestFingerprint=accountId=>F.hash({loanId:String(id),amount:String(input.amount),accountId:String(accountId),reference,actorId:String(actor.id)});
+ const matches=payment=>payment.fingerprint===requestFingerprint(F.replayAccount(selection,payment));
  await Promise.all([ensure(conn),require('../treasury/models').ensure(conn)]);
  // Idempotent retries still require current persisted staff and module access.
  // A revoked operator must not read a prior repayment from an old session.
@@ -182,8 +185,7 @@ async function repay(conn,tenant,actor,loanId,input){
  const oldPayment=await models(conn).payment.findOne({idempotencyKey:key,
   tenantId:currentAccess.tenant._id,...F.scope(currentAccess.actor)}).lean();
  if(oldPayment){
-  const check=F.hash({loanId:String(id),amount:String(input.amount),accountId:String(accountId),reference,actorId:String(actor.id)});
-  if(oldPayment.fingerprint!==check)throw F.fail('Repayment reference already used for different values',409);
+  if(!matches(oldPayment))throw F.fail('Repayment reference already used for different values',409);
   return {payment:oldPayment,duplicate:true};
  }
  try { return await F.transact(conn,async session=>{
@@ -198,7 +200,7 @@ async function repay(conn,tenant,actor,loanId,input){
   if(String(branch._id)!==String(record.branchId))throw F.fail('Repayment must be recorded in the issuing branch',409);
   branchCurrency(branch,record.currency);
   const auth=await treasury.access(conn,current.tenant,current.actor,{permission:'treasury.observe',session,fence:true,sourceType:'loans'});
-  const fund=await F.funds(conn,auth,accountId,record.branchId,record.currency,session);
+  const fund=await F.funds(conn,auth,'loans',selection,record.branchId,record.currency,session);
   const receivable=principalPart>0n?await treasury.ensureCounterAccount(conn,session,{tenantId:current.tenant._id,branchId:record.branchId,currency:record.currency,purpose:'loan_receivable',actorId:current.actor.id}):null;
   const income=interestPart>0n?await treasury.ensureCounterAccount(conn,session,{tenantId:current.tenant._id,branchId:record.branchId,currency:record.currency,purpose:'loan_interest_income',actorId:current.actor.id}):null;
   const lines=[
@@ -215,9 +217,8 @@ async function repay(conn,tenant,actor,loanId,input){
   },$inc:{revision:1}},{session,new:true});
   if(!updated)throw F.fail('Loan changed concurrently',409);
   await reserveUsage(current.tenant,'loan_payments',session);
-  const fingerprint=F.hash({loanId:String(id),amount:String(input.amount),accountId:String(accountId),reference,actorId:String(actor.id)});
   const [payment]=await models(conn).payment.create([{tenantId:current.tenant._id,branchId:record.branchId,loanId:id,
-   idempotencyKey:key,fingerprint,amountMinor:F.d(amount),principalMinor:F.d(principalPart),interestMinor:F.d(interestPart),
+   idempotencyKey:key,fingerprint:requestFingerprint(fund._id),amountMinor:F.d(amount),principalMinor:F.d(principalPart),interestMinor:F.d(interestPart),
    currency:record.currency,accountId:fund._id,reference,batchId:posted.batch._id,createdBy:F.oid(current.actor.id)}],{session});
   await F.audit(conn,session,current.actor,id,'loans.payment.recorded',{branchId:String(record.branchId),amountMinor:String(amount),
    principalMinor:String(principalPart),interestMinor:String(interestPart),batchId:String(posted.batch._id)});
@@ -227,7 +228,7 @@ async function repay(conn,tenant,actor,loanId,input){
   if(error.code===11000||error.code===112||error.hasErrorLabel?.('TransientTransactionError')){
    const item=await models(conn).payment.findOne({idempotencyKey:key,
     tenantId:currentAccess.tenant._id,...F.scope(currentAccess.actor)}).lean();
-   if(item&&item.fingerprint===F.hash({loanId:String(id),amount:String(input.amount),accountId:String(accountId),reference,actorId:String(actor.id)}))return {payment:item,duplicate:true};
+   if(item&&matches(item))return {payment:item,duplicate:true};
   }
   throw error;
  }

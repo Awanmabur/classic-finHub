@@ -22,7 +22,7 @@ function configuredModules(accounts,customerCurrencies,enabled,{crossCurrencyMob
    payment.kind!=='wallet'&&(payment.currency===wallet.currency||crossCurrencyMobileMoney&&payment.kind==='cash'))),
   money_transfer:clearing.some(account=>payable(account.currency)),
   banking:canBank,
-  forex:exchangeAccounts.some(account=>payments.some(payment=>payment.currency!==account.currency)),
+  forex:new Set(exchangeAccounts.map(account=>account.currency)).size>1,
   expenses:payments.length>0
  }).filter(([key,configured])=>configured&&enabled[key]).map(([key])=>key);
 }

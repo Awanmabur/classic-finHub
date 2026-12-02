@@ -32,7 +32,7 @@ function routes({renderTenant}){
      currencyChoices:require('../services/branchCurrency.service').options(req.operationBranch),selectedCurrency:req.operationBranch?require('../services/branchCurrency.service').resolve(req.operationBranch,req.query.currency):null,
     records,destinationBranches:(await branchService.list(req.tenant)).filter(branch=>branch.status==='active'&&String(branch._id)!==branchId),branches:availableBranches,selectedBranchId:selected?branchId:null,countryOptions:require('../../utils/selectionOptions').countryOptions(),
     canCreate:writeRoles.has(req.user.role)&&hasPermission(req.user,'money_transfer.create'),
-    canFx:require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'forex')&&hasPermission(req.user,'forex.quotes.create'),
+    canPayout:hasPermission(req.user,'money_transfer.payout'),
     idempotencyKey:crypto.randomUUID(),formatMoneyMinor
    });
   }catch(e){next(e);}
@@ -75,7 +75,7 @@ function routes({renderTenant}){
   try{
    const {order,duplicate}=await transfer.createRequest(req.tenantDb,req.tenant,req.user,req.body);
    if(['requested','approved_pending_provider'].includes(order.status)){
-    flash(req,'good',duplicate?'Resume the existing transfer without handing over funds twice.':'Select the collected cash or wallet and finalize the transfer to issue its payout PIN.');
+    flash(req,'good',duplicate?'Resume the existing transfer without handing over funds twice.':'Confirm the collection to post it to the account for this currency and issue its payout PIN.');
     require('../services/branchView.service').followRecord(req,order);
     res.redirect(303,`/tenant/funded/prepare/money_transfer/${order._id}`);
    }else{
@@ -108,16 +108,12 @@ function routes({renderTenant}){
    renderTenant(req,res,'money-transfer/detail','Transfer Request Details',
     'Recorded transfer collection and PIN-backed payout movements.',{
      order,receiptStage:require('../services/receiptPrint.service').transferStage(order),afterBalances,formatMoneyMinor,
-     canFx:order.status==='collected_manual'&&
-      require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'forex')&&
-      hasPermission(req.user,'forex.quotes.create')&&
-      (req.user.role==='Tenant Owner'||String(req.user.id)===String(order.createdBy))&&
-      String(req.operationBranch?._id||'')===String(order.branchId),
     pendingMovementId:pendingMovement&&(req.user.role!=='Money Transfer Operator'||String(pendingMovement.createdBy)===String(req.user.id))?pendingMovement._id:null,
      canRecordManual:!pendingMovement&&writeRoles.has(req.user.role)&&hasPermission(req.user,'money_transfer.create')&&hasPermission(req.user,'treasury.view')&&
       (req.user.role==='Tenant Owner'||String(order.createdBy)===String(req.user.id))&&String(req.operationBranch?._id||'')===String(order.branchId)&&
       ['requested','approved_pending_provider'].includes(order.status)&&new Date(order.expiresAt)>new Date(),
-     canPayout:order.status==='collected_manual'&&hasPermission(req.user,'money_transfer.payout'),
+     canPayout:order.status==='collected_manual'&&hasPermission(req.user,'money_transfer.payout')&&
+      String(req.operationBranch?._id||'')===String(order.destinationBranchId||order.branchId),
      canCancel:order.status==='requested'&&(req.user.role==='Tenant Owner'||String(order.createdBy)===String(req.user.id)),
      canReview:order.status==='requested'&&new Date(order.expiresAt)>new Date()&&
       reviewerRoles.has(req.user.role)&&hasPermission(req.user,'money_transfer.review')&&(String(order.createdBy)!==String(req.user.id)||require('../services/reviewPolicy').canSelfReviewRoutine(req.user,order.branchId))

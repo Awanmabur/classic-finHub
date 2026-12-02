@@ -2,18 +2,27 @@
    const entryLabel = entryOperation === 'cash_in' ? 'Deposit' : 'Withdraw';
    const entryPermissions = user.permissions || [];
    const entryCan = permission => entryPermissions.includes('*') || entryPermissions.includes(permission);
-   const configuredNetworks=[...new Set((data.funds?.wallets||[]).filter(w=>(w.assignedToOperator||w.shared)&&w.state==='active'&&w.reconciliation==='matched'&&w.expectedMinor!==null).map(w=>w.network))];
+   const entryEligibleWallets=(data.funds?.wallets||[]).filter(w=>(w.assignedToOperator||w.shared)&&w.state==='active'&&w.reconciliation==='matched'&&w.expectedMinor!=null);
+   const configuredNetworks=[...new Set(entryEligibleWallets.map(w=>w.network))];
    const entryNetworks = configuredNetworks.length?configuredNetworks:(data.networksAvailable || ['MTN','MTN SSD','Airtel','Africell','M-Pesa','mGURUSH','Digi Cash']);
    const entryNetworkCurrencies={MTN:'UGX','MTN SSD':'SSP',Airtel:'UGX'};
    const entryCurrencyOptions=data.entryCurrencies?.length?data.entryCurrencies:(currentBranch.currencies||['UGX','USD','SSP','KES']).map(code=>({code,label:code==='KES'?'KSH':code}));
-   const entryEligibleWallets=(data.funds?.wallets||[]).filter(w=>w.state==='active'&&w.reconciliation==='matched'&&w.expectedMinor!==null);
    const entryVerifiedMarket=network=>{const markets=[...new Set(entryEligibleWallets.filter(w=>w.network===network).map(w=>w.currency))];return entryNetworkCurrencies[network]||(markets.length===1?markets[0]:'');};
    const entryNeedsWallet=network=>['mGURUSH','Digi Cash'].includes(network)&&!entryEligibleWallets.some(w=>w.network===network);
    const selectedEntryNetwork=(entryNetworks.includes('MTN')&&entryCurrencyOptions.some(c=>c.code==='UGX')?'MTN':null)||entryNetworks.find(n=>entryNetworkCurrencies[n]&&entryCurrencyOptions.some(c=>c.code===entryNetworkCurrencies[n]))||entryNetworks.find(n=>!entryNetworkCurrencies[n])||entryNetworks[0];
-   const entryCurrency=entryVerifiedMarket(selectedEntryNetwork)||data.entryCurrency||currentBranch.currency;
-   const initialCash=(data.funds?.paymentAccounts||[]).filter(a=>a.kind==='cash'&&a.assignedToOperator&&a.state==='active'&&a.reconciliation==='matched'&&a.expectedMinor!==null&&a.postingReady!==false);
-   const initialPreferredCash=initialCash.find(a=>a.currency==='SSP'&&a.isDefault)||initialCash.find(a=>a.currency==='SSP')||(initialCash.length===1?initialCash[0]:null);
-   const entryInputCurrency=entryOperation==='cash_in'?(initialPreferredCash?.currency||entryCurrency):entryCurrency;
+   const providerCurrencies=entryEligibleWallets.filter(w=>w.network===selectedEntryNetwork).map(w=>w.currency);
+   const preferredProviderCurrency=data.entryCurrency||currentBranch.currency;
+   const entryCurrency=entryVerifiedMarket(selectedEntryNetwork)||
+    (providerCurrencies.length&&!providerCurrencies.includes(preferredProviderCurrency)?providerCurrencies[0]:preferredProviderCurrency);
+   const cashCurrencies=new Set((data.funds?.paymentAccounts||[]).filter(a=>a.kind==='cash'&&a.assignedToOperator).map(a=>a.currency));
+   const cashOptions=entryCurrencyOptions.filter(option=>!cashCurrencies.size||cashCurrencies.has(option.code));
+   const chosenCurrency=data.entryCashCurrency||data.selectedCurrency||currentBranch.currency;
+   const availablePairs=(data.funds?.entryPairs||[]).filter(pair=>pair.network===selectedEntryNetwork&&pair.currency===entryCurrency);
+   const readyCashCurrencies=new Set(availablePairs.filter(pair=>!pair.issue).map(pair=>pair.cashCurrency));
+   const entryCashCurrency=(cashOptions.some(option=>option.code===chosenCurrency)?chosenCurrency:null)||
+    (readyCashCurrencies.size===1?[...readyCashCurrencies][0]:cashOptions[0]?.code||currentBranch.currency);
+   const initialFunds=availablePairs.find(pair=>pair.cashCurrency===entryCashCurrency);
+   const entryInputCurrency=entryOperation==='cash_in'?entryCashCurrency:entryCurrency;
    const entryAmountPattern = entryInputCurrency === 'UGX' ? '[0-9]{1,11}' : '[0-9]{1,11}([.][0-9]{1,2})?';
    const entryCurrencyLabel = typeof currencyLabel === 'function' ? currencyLabel(entryCurrency) : (entryCurrency === 'KES' ? 'KSH' : entryCurrency);
    const entryInputCurrencyLabel=entryInputCurrency==='KES'?'KSH':entryInputCurrency; %>
@@ -31,10 +40,28 @@
       <% if(entryCan('mobile_money.cash_in')){ %><a class="chip <%= entryOperation === 'cash_in' ? 'active' : '' %>" href="/tenant/mobile-money/cash-in" data-mobile-operation="cash_in" <%- entryOperation === 'cash_in' ? 'aria-current="page"' : '' %>>Customer deposit</a><% } %>
       <% if(entryCan('mobile_money.cash_out')){ %><a class="chip <%= entryOperation === 'cash_out' ? 'active' : '' %>" href="/tenant/mobile-money/cash-out" data-mobile-operation="cash_out" <%- entryOperation === 'cash_out' ? 'aria-current="page"' : '' %>>Customer withdrawal</a><% } %>
     </div>
-    <div class="formSection" aria-label="Provider wallet and cash drawer">
-      <div class="formSectionTitle">1. <%= entryOperation==='cash_in'?'Cash drawer → provider float wallet':'Provider float wallet → cash drawer' %></div>
-      <%- include('_funds-context',{entryOperation}) %>
-      <p class="tiny">Choose your actual cash drawer and provider wallet. Their currencies are detected automatically; Forex runs in the background when they differ. Other cashiers' accounts remain unavailable.</p>
+    <div class="formSection">
+      <div class="formSectionTitle">Customer and network</div>
+      <input type="hidden" value="<%= entryLabel %>" data-mobile-operation-label>
+      <div class="row2">
+        <% if(entryNetworks.length===1){ %>
+        <div class="field"><span>Provider network (automatically selected)</span>
+          <input class="control" type="text" readonly tabindex="-1" aria-label="Automatically selected network" value="<%= selectedEntryNetwork==='MTN'?'MTN MoMo Uganda':selectedEntryNetwork==='MTN SSD'?'MTN MoMo South Sudan':selectedEntryNetwork %><%= entryVerifiedMarket(selectedEntryNetwork)?' · '+entryCurrencyLabel:'' %>">
+          <input type="hidden" name="network" value="<%= selectedEntryNetwork %>" data-market-currency="<%= entryVerifiedMarket(selectedEntryNetwork) %>">
+        </div>
+        <% }else{ %><label class="field">Network<select class="control" name="network" required><% entryNetworks.forEach(network=>{ %><option value="<%= network %>" data-market-currency="<%= entryVerifiedMarket(network) %>"<%- network===selectedEntryNetwork?' selected':'' %><%- (entryNetworkCurrencies[network]&&!entryCurrencyOptions.some(c=>c.code===entryNetworkCurrencies[network]))||entryNeedsWallet(network)?' disabled':'' %>><%= network==='MTN SSD'?'MTN MoMo South Sudan':network==='MTN'?'MTN MoMo Uganda':network %></option><% }) %></select></label><% } %>
+        <label class="field">Customer phone<input class="control" type="tel" name="customerPhone" placeholder="<%= entryCurrency==='UGX'?'+256...':entryCurrency==='SSP'?'+211...':entryCurrency==='KES'?'+254...':'International number...' %>" inputmode="tel" maxlength="24" required autocomplete="tel"></label>
+      </div>
+    </div>
+    <div class="formSection">
+      <div class="formSectionTitle">Currency and amount</div>
+      <div class="row2">
+        <label class="field" data-mobile-currency-field <%= entryVerifiedMarket(selectedEntryNetwork)?'hidden':'' %>>Provider currency<select class="control" name="currency" data-mobile-currency required><% entryCurrencyOptions.forEach(option=>{ %><option value="<%= option.code %>" <%= option.code===entryCurrency?'selected':'' %>><%= option.label %></option><% }) %></select></label>
+        <label class="field">Cash currency<select class="control" name="cashCurrency" required><% cashOptions.forEach(option=>{ %><option value="<%= option.code %>" <%= option.code===entryCashCurrency?'selected':'' %>><%= option.label %></option><% }) %></select></label>
+        <label class="field"><span data-mobile-entry-amount-label><%= entryOperation==='cash_in'?'Customer cash received':'Wallet withdrawal amount' %></span> (<span data-mobile-currency-label><%= entryInputCurrencyLabel %></span>)<input class="control" type="text" inputmode="decimal" name="amount" placeholder="0" pattern="<%= entryAmountPattern %>" required></label>
+      </div>
+      <%- include('_funds-context',{initialFunds}) %>
+      <input type="hidden" name="paymentMethod" value="Cash">
       <div class="workspaceNote" data-momo-rate-notice hidden>
         <div role="status" data-momo-rate-feedback></div>
         <div class="rowBtns">
@@ -44,33 +71,11 @@
           <% } %>
         </div>
       </div>
-    </div>
-    <div class="formSection">
-      <div class="formSectionTitle">2. Customer and network</div>
-      <input type="hidden" value="<%= entryLabel %>" data-mobile-operation-label>
-      <div class="row2">
-        <% if(entryNetworks.length===1){ %>
-        <div class="field"><span>Provider network (automatically selected)</span>
-          <input class="control" type="text" readonly tabindex="-1" aria-label="Automatically selected network" value="<%= selectedEntryNetwork==='MTN'?'MTN MoMo Uganda':selectedEntryNetwork==='MTN SSD'?'MTN MoMo South Sudan':selectedEntryNetwork %> · <%= entryCurrency %>">
-          <input type="hidden" name="network" value="<%= selectedEntryNetwork %>" data-market-currency="<%= entryVerifiedMarket(selectedEntryNetwork) %>">
-        </div>
-        <% }else{ %><label class="field">Network<select class="control" name="network" required><% entryNetworks.forEach(network=>{ %><option value="<%= network %>" data-market-currency="<%= entryVerifiedMarket(network) %>"<%- network===selectedEntryNetwork?' selected':'' %><%- (entryNetworkCurrencies[network]&&!entryCurrencyOptions.some(c=>c.code===entryNetworkCurrencies[network]))||entryNeedsWallet(network)?' disabled':'' %>><%= network==='MTN SSD'?'MTN MoMo South Sudan':network==='MTN'?'MTN MoMo Uganda':network %></option><% }) %></select></label><% } %>
-        <label class="field">Customer phone<input class="control" type="tel" name="customerPhone" placeholder="<%= entryCurrency==='UGX'?'+256...':entryCurrency==='SSP'?'+211...':entryCurrency==='KES'?'+254...':'International number...' %>" inputmode="tel" maxlength="24" required autocomplete="tel"></label>
-      </div>
-    </div>
-    <div class="formSection">
-      <div class="formSectionTitle">3. Amount and accounts</div>
-      <div class="row2">
-        <label class="field" data-mobile-currency-field <%= entryVerifiedMarket(selectedEntryNetwork)?'hidden':'' %>>Currency (derived from network)<select class="control" name="currency" data-mobile-currency required><% entryCurrencyOptions.forEach(option=>{ %><option value="<%= option.code %>" <%= option.code===entryCurrency?'selected':'' %>><%= option.label %></option><% }) %></select></label>
-        <label class="field"><span data-mobile-entry-amount-label><%= entryOperation==='cash_in'?'Customer cash received':'Wallet withdrawal amount' %></span> (<span data-mobile-currency-label><%= entryInputCurrencyLabel %></span>)<input class="control" type="text" inputmode="decimal" name="amount" placeholder="0" pattern="<%= entryAmountPattern %>" required></label>
-      </div>
-      <input type="hidden" name="paymentMethod" value="Cash">
-      <p class="tiny" data-momo-account-notice hidden aria-live="polite"></p>
-      <% const entryBalances=[...(data.funds?.paymentAccounts||[]).filter(a=>a.kind==='cash'&&a.state==='active'&&a.reconciliation==='matched'&&a.expectedMinor!=null),
-       ...(data.funds?.wallets||[]).filter(a=>a.state==='active'&&a.reconciliation==='matched'&&a.expectedMinor!=null)]; %>
+      <% const entryBalances=[...(data.funds?.paymentAccounts||[]).filter(a=>a.kind==='cash'&&a.assignedToOperator&&a.state==='active'&&a.reconciliation==='matched'&&a.expectedMinor!=null),
+       ...entryEligibleWallets]; %>
       <div class="networkBalanceGrid mobileEntryBalances" data-mobile-balance-stats aria-label="Cash and float book balances">
        <% entryBalances.forEach(a=>{ %>
-        <div class="networkBalanceStat" data-balance-account="<%= a.id %>" data-balance-network="<%= a.network||'' %>" data-balance-currency="<%= a.currency %>" data-balance-kind="<%= a.kind %>">
+        <div class="networkBalanceStat" data-balance-account="<%= a.id %>" data-balance-network="<%= a.network||'' %>" data-balance-currency="<%= a.currency %>" data-balance-kind="<%= a.kind %>" <%= ![initialFunds?.wallet?.id,initialFunds?.cash?.id].includes(a.id)?'hidden':'' %>>
          <span><%= a.kind==='cash'?'Physical cash':'Electronic float · '+(a.network==='MTN SSD'?'MTN South Sudan':a.network) %></span>
          <strong><%= a.expected||'Opening approval pending' %></strong>
          <small><%= a.name %> · <%= a.reconciliation||'Not reconciled' %> · book balance</small>
@@ -90,13 +95,13 @@
     </section>
 
     <section class="summary" data-momo-unified-preview aria-live="polite">
-      <div class="sumRow"><span>Exchange type</span><b data-momo-unified-mode>Choose wallet and drawer</b></div>
+      <div class="sumRow"><span>Exchange type</span><b data-momo-unified-mode>Choose currencies</b></div>
       <div class="sumRow"><span>Customer cash <span data-momo-cash-currency></span></span>
        <b data-momo-unified-cash>—</b></div>
-      <div class="sumRow"><span><%= entryOperation==='cash_in'?'Float deposited to recipient':'Float received from recipient' %></span><b data-momo-float-amount>—</b></div>
+      <div class="sumRow"><span data-momo-float-label><%= entryOperation==='cash_in'?'Float deposited to recipient':'Float received from recipient' %></span><b data-momo-float-amount>—</b></div>
       <div class="sumRow" data-momo-rate-row hidden><span>Owner's locked exchange rate</span>
        <b data-momo-rate>—</b></div>
-      <p class="tiny" data-momo-unified-message>Accounts and amounts are checked against real cash and float. Different currencies use a locked rate, with Forex recorded in the background.</p>
+      <p class="tiny" data-momo-unified-message><%= initialFunds?.issue||'' %></p>
     </section>
     <input type="hidden" name="fxRateId" value="">
     <input type="hidden" name="fxRateVersion" value="">
@@ -107,7 +112,7 @@
       <div class="sumRow"><span data-mobile-total-label><%= entryOperation==='cash_out'?'Physical cash paid to customer':'Physical cash received from customer' %></span><b data-mobile-total>—</b></div>
     </div>
     <details class="logicNote"><summary>Additional details</summary><div class="row2"><label class="field">Customer name<input class="control" name="customer" placeholder="Optional customer name" minlength="2" maxlength="120" autocomplete="name"></label><label class="field">Customer ID / note<input class="control" name="customerNote" placeholder="Optional verification or note" maxlength="400"></label></div></details>
-    <p class="tiny">Record only after receiving the customer's cash and completing the provider operation. The deposit and any linked Forex are recorded together once. A manual TX ID is generated; external provider settlement remains separately unverified.</p>
+    <p class="tiny">Complete the cash handover and provider operation before recording.</p>
     <div class="rowBtns"><button class="btn btnPrimary" type="submit" data-mobile-submit-label><%= entryOperation==='cash_in'?'Record deposit':'Record withdrawal' %></button></div>
   </div>
 </form>

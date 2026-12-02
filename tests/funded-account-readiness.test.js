@@ -17,16 +17,21 @@ test('manual posting only accepts independently opened and reconciled balances f
  assert.equal(service.choose([pendingDefault,opened],null,options),opened._id,'an unusable default must not hide a usable balance');
 });
 
-test('manual movement form excludes unreconciled balances and other operators wallets for tenant owners',async()=>{
+test('manual banking form displays the resolved account and requires it before final posting',async()=>{
  const own={...opened,_id:ids[2],name:'Own reviewed wallet',operatorId:ids[0]};
  const other={...opened,_id:ids[3],name:'Other operator wallet',operatorId:ids[7]};
  const pending={...opened,_id:ids[4],name:'Opening still pending',openingApprovedAt:null};
  const held={...opened,_id:ids[5],name:'Unresolved balance difference',reconciliationState:'mismatch'};
- const html=await ejs.renderFile(path.resolve(__dirname,'../src/views/tenant/funded/prepare.ejs'),{
+ const render=bankingPayment=>ejs.renderFile(path.resolve(__dirname,'../src/views/tenant/funded/prepare.ejs'),{
   csrfToken:'test-csrf',data:{type:'banking',snapshot:{kind:'deposit_request',paymentChannel:'Mobile money',currency:'USD',amountMinor:'100'},
-   source:{_id:ids[6],reference:'BANK-READINESS'},actor:{id:ids[0],role:'Tenant Owner'},accounts:[opened,own,other,pending,held],idempotencyKey:crypto.randomUUID()}
+   source:{_id:ids[6],reference:'BANK-READINESS'},accounts:[opened,own,other,pending,held],bankingPayment,idempotencyKey:crypto.randomUUID()}
  });
- assert.match(html,new RegExp(`value="${opened._id}"`));
- assert.match(html,new RegExp(`value="${own._id}"`));
- for(const account of [other,pending,held])assert.doesNotMatch(html,new RegExp(`value="${account._id}"`));
+ const html=await render({account:own});
+ assert.match(html,new RegExp(`name="expectedCurrencyAccountId" value="${own._id}"`));
+ assert.match(html,/Own reviewed wallet/);
+ assert.doesNotMatch(html,/<select|name="cashAccountId"/);
+ for(const account of [opened,other,pending,held])assert.doesNotMatch(html,new RegExp(`value="${account._id}"`));
+ const unavailable=await render({issue:'Set up a ready USD account.'});
+ assert.match(unavailable,/Set up a ready USD account\./);
+ assert.match(unavailable,/type="submit" disabled/);
 });

@@ -103,7 +103,8 @@ test('direct Forex forms offer approved trading rates and matching money account
   {_id:'507f1f77bcf86cd799439023',branchId:branch,status:'active',side:'buy',fromCurrency:'KES',toCurrency:'USD',rateDecimal:'0.01',expiresAt:new Date(Date.now()+3600000)}];
  const template=path.join(__dirname,'../src/views/tenant/forex/_entry-form.ejs');
  const locals={currentBranchId:branch,user:actor('Forex Operator'),data:{rates,workspaceOperation:'buy',currencyChoices:[{code:'USD'},{code:'SSP'}],idempotencyKey:crypto.randomUUID(),
-  forexAccounts:[{_id:'foreign-wallet',name:'Dollar wallet',kind:'wallet',currency:'USD'},{_id:'settlement-wallet',name:'Local wallet',kind:'wallet',currency:'SSP'}]}};
+  forexCurrencyAccounts:{USD:{status:'ready',account:{id:'foreign-wallet',name:'Dollar wallet'}},
+   SSP:{status:'ready',account:{id:'settlement-drawer',name:'SSP Cash Drawer'}}}}};
  const html=await ejs.renderFile(template,locals);
  assert.doesNotMatch(html,/value="(?:EUR|KES)"/);
  assert.doesNotMatch(html,new RegExp(rates[0]._id+'|'+rates[2]._id));
@@ -115,9 +116,10 @@ test('direct Forex forms offer approved trading rates and matching money account
  assert.doesNotMatch(sellHtml,new RegExp(rates[1]._id));
  assert.match(sellHtml,/data-side="sell"/);
  assert.match(html,/data-expires-at="[^"]+"/);
- assert.match(html,/name="foreignAccountId"[^>]+required/);
- assert.match(html,/value="foreign-wallet"[^>]+selected/);
- assert.match(html,/value="settlement-wallet"[^>]+selected/);
+ assert.match(html,/name="expectedForeignAccountId" value="foreign-wallet"/);
+ assert.match(html,/name="expectedSettlementAccountId" value="settlement-drawer"/);
+ assert.match(html,/Receive into Dollar wallet · Pay from SSP Cash Drawer/);
+ assert.doesNotMatch(html,/name="(?:foreignAccountId|settlementAccountId)"/);
  assert.match(html,/name="confirmFundsExchanged"[^>]+required/);
  assert.doesNotMatch(html,/name="validMinutes"/,'instant exchanges only need a currently active rate');
  const indicative=await ejs.renderFile(template,{...locals,data:{...locals.data,workspaceOperation:'quote'}});

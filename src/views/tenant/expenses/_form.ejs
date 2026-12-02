@@ -1,25 +1,15 @@
-<% const expenseBranch=typeof operationBranch!=='undefined'?operationBranch:null; %>
+<% const expenseBranch=typeof operationBranch!=='undefined'?operationBranch:null;
+ const initialCurrency=data.selectedCurrency||expenseBranch?.currency;
+ const choices=data.automaticFunds||[];
+ const initialMethod=choices.find(choice=>choice.currency===initialCurrency&&choice.accountId)?.method||'Cash'; %>
 <div class="formSection"><div class="formSectionTitle">Expense details</div>
  <div class="row2"><label class="field">Expense type<div class="control"><input name="expenseType" placeholder="Rent, transport, internet..." minlength="2" maxlength="100" required></div></label>
  <label class="field">Currency<select class="control" name="currency" required aria-describedby="expenseBranchHint"><% (data.currencyChoices||[]).forEach(option=>{ %><option value="<%= option.code %>" <%= option.code===(data.selectedCurrency||expenseBranch?.currency)?'selected':'' %>><%= option.label %></option><% }) %></select></label></div>
  <div class="row2"><label class="field">Amount<div class="control"><input name="amount" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" placeholder="0" required></div></label>
  <label class="field">Paid to / vendor<div class="control"><input name="vendor" placeholder="Optional vendor" maxlength="120"></div></label></div>
- <div class="row2"><label class="field">Payment method<div class="control"><select name="paymentMethod"><option>Cash</option><option>Mobile Money</option><option>Bank</option></select></div></label>
+ <div class="row2"><label class="field">Payment method<div class="control"><select name="paymentMethod"><% ['Cash','Mobile Money','Bank'].forEach(method=>{ %><option <%= method===initialMethod?'selected':'' %>><%= method %></option><% }) %></select></div></label>
  <label class="field">Reference<div class="control"><input name="reference" placeholder="Receipt / voucher no." maxlength="120"></div></label></div>
- <label class="field" for="expensePaidFrom">Paid from · actual funds account
-  <select class="control" id="expensePaidFrom" name="treasuryAccountId" required aria-describedby="expenseSourceHint">
-   <option value="">Choose the cash drawer, provider wallet, or bank account</option>
-   <% (data.fundChoices||[]).forEach(account=>{ %>
-    <option value="<%= account._id %>" data-expense-currency="<%= account.currency %>" data-expense-kind="<%= account.kind %>">
-     <%= account.name %> · <%= account.currency==='KES'?'KSH':account.currency %> · <%= account.balance %>
-    </option>
-   <% }) %>
-  </select>
- </label>
- <p class="tiny" id="expenseSourceHint" role="status" aria-live="polite">Choose the account that paid this expense. Saving posts the deduction to its book.</p>
- <% if(!(data.fundChoices||[]).length){ %>
-  <p class="tiny" role="status">There is no verified spendable account available for this branch. <a href="/tenant/treasury">Set up or reconcile the funding account</a> before recording an expense.</p>
- <% } %>
+ <%- include('../partials/currency-account',{choices,initialCurrency,initialMethod,methodField:'paymentMethod',currencyField:'currency',label:'Paid from'}) %>
  <label class="field">Description<div class="control"><input name="description" placeholder="Optional description" maxlength="400"></div></label>
  <p class="tiny" id="expenseBranchHint"><%= expenseBranch?`Operating branch: ${expenseBranch.name}. Choose the actual expense currency; its funds and cash shift stay separate.`:'Assign an active operating branch before adding an expense.' %></p>
  <p class="tiny">Cash expenses need an open Cash Day for the drawer. Wallet and bank expenses use their corresponding accounts. Record the expense after paying it.</p>

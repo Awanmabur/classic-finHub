@@ -65,12 +65,18 @@ async function main(){
   subscription:{...original.subscription,modules:[...original.subscription.modules,'forex']}};
  const publicBoard=require('../src/tenant/workspace/publicRates').publicBoard;
  const publishedRates=await publicBoard(conn,licensed);
- assert.equal(publishedRates.rates.length,1,'only reviewed, active, non-expired rates may be public');
- assert.equal(publishedRates.rates[0].base,'1,000 UGX');
- assert.equal(publishedRates.rates[0].price,'4,000');
- assert.equal(publishedRates.rates[0].timeZone,'Africa/Kampala');
- assert.equal(publishedRates.rates[0].expiresLocal,require('../src/utils/businessTime').format(future,'Africa/Kampala'));
- assert.equal(publishedRates.rates[0].branch,'Scratch FX counter');
+ assert.equal(publishedRates.rates.length,2,'only the approved live rate and its reverse may be public');
+ const [direct,reverse]=publishedRates.rates;
+ assert.equal(direct.base,'1,000 UGX');
+ assert.equal(direct.price,'4,000');
+ assert.equal(direct.timeZone,'Africa/Kampala');
+ assert.equal(direct.expiresLocal,require('../src/utils/businessTime').format(future,'Africa/Kampala'));
+ assert.equal(direct.branch,'Scratch FX counter');
+ assert.equal(reverse.base,'1,000 SSP');
+ assert.equal(reverse.price,'250');
+ assert.equal(reverse.side,'sell');
+ assert.equal(reverse.reciprocal,true);
+ assert.equal(reverse.expiresLocal,direct.expiresLocal);
  assert.equal((await publicBoard(conn,tenant)).rates.length,0,'unsubscribed Forex rates are not public');
  assert.equal((await publicBoard(other,licensed)).rates.length,0,'another tenant database cannot reveal our rates');
 

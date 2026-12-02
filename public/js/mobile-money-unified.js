@@ -1,5 +1,5 @@
 'use strict';
-// One existing Cash-In / Cash-Out form. Cash-account currency drives the mode.
+// Cash and provider currencies determine which accounts and rate to use.
 // No client quote is trusted at finalization: the server recomputes and fences
 // the approved rate, native-currency amount and both Treasury accounts.
 (()=>{
@@ -22,7 +22,10 @@
   const drawer=form.querySelector('[data-payment-account]');
   const network=form.elements.namedItem('network');
   const currency=form.elements.namedItem('currency');
+  const cashCurrency=form.elements.namedItem('cashCurrency');
   const amount=form.elements.namedItem('amount');
+  const phone=form.elements.namedItem('customerPhone');
+  const currencyField=form.querySelector('[data-mobile-currency-field]');
   const fee=form.elements.namedItem('fee');
   const policy=form.querySelector('[data-wallet-fee-policy]');
   const submit=form.querySelector('[data-mobile-submit-label]');
@@ -39,61 +42,54 @@
   const cashAmount=form.elements.namedItem('fxCashAmountMinor');
   const providerAmount=form.elements.namedItem('fxProviderAmountMinor');
   const providerText=form.querySelector('[data-momo-float-amount]');
+  const providerLabel=form.querySelector('[data-momo-float-label]');
   const entryCurrencyLabel=form.querySelector('[data-mobile-currency-label]');
   const entryAmountLabel=form.querySelector('[data-mobile-entry-amount-label]');
   const rateNotice=form.querySelector('[data-momo-rate-notice]');
   const rateFeedback=form.querySelector('[data-momo-rate-feedback]');
   const retryRate=form.querySelector('[data-momo-rate-retry]');
   const rateSettings=form.querySelector('[data-momo-rate-settings]');
-  if(!wallet||!drawer||!network||!currency||!amount||!submit||!rateId||!rateVersion||!cashAmount||!providerAmount)return;
+  if(!wallet||!drawer||!network||!currency||!cashCurrency||!amount||!submit||!rateId||!rateVersion||!cashAmount||!providerAmount)return;
+  const choices=new Map([...form.querySelectorAll('[data-momo-funds-choice]')].map(({dataset})=>
+   [[dataset.network,dataset.currency,dataset.cashCurrency].join(':'),dataset]));
   let version=0,timer=null,expiryTimer=null,expiresAt=0,abort=null,ready=false;
   const isWithdrawal=()=>form.dataset.operation==='cash_out';
   const rateSide=()=>isWithdrawal()?'Buy':'Sell';
-  const available=option=>Boolean(option.value)&&!option.disabled&&
-    option.dataset.state==='active'&&option.dataset.reconciliation==='matched'&&
-    /^[0-9]+$/.test(option.dataset.expectedMinor||'');
-  function selectWallet(){
-   const options=[...wallet.options].filter(o=>available(o)&&o.dataset.network===network.value);
-   if(options.some(o=>o.value===wallet.value))return;
-   const assigned=options.filter(o=>o.dataset.assigned==='true');
-   const candidates=assigned.length?assigned:options;
-   const preferred=candidates.filter(o=>o.dataset.default==='true');
-   wallet.value=preferred.length===1?preferred[0].value:candidates.length===1?candidates[0].value:'';
-  }
   function setReady(value){
    ready=value;
    submit.disabled=!value||form.dataset.operationSaving==='true';
   }
   function resetQuote(){
+   const hadQuote=Boolean(providerAmount.value);
    setReady(false);rateId.value='';rateVersion.value='';cashAmount.value='';providerAmount.value='';
    if(abort)abort.abort();clearTimeout(timer);clearTimeout(expiryTimer);expiresAt=0;version++;
    if(rateRow)rateRow.hidden=true;
+   if(hadQuote)form.dispatchEvent(new Event('classicfin:mobile-fx-quote'));
   }
-  function updateWallet(){
-   const chosen=wallet.selectedOptions?.[0];
-   const code=chosen?.dataset.currency||'';
-   if(chosen?.value){
-    if(network.value!==chosen.dataset.network)network.value=chosen.dataset.network;
-    currency.value=code;
-    currency.dispatchEvent(new Event('change',{bubbles:false}));
-    form.dataset.currency=code;form.dataset.currencyLabel=code==='KES'?'KSH':code;
-    if(policy){policy.value=chosen.dataset.feeTreatment||'record_only';policy.disabled=false;}
-   }else if(policy)policy.disabled=true;
-   const field=form.querySelector('[data-wallet-account-field]');
-   // Keep the actual wallet identity visible even when it is the only
-   // eligible wallet. It is auto-selected, but must not seem to disappear.
-   if(field)field.hidden=false;
-   // Deposit is CASH -> FLOAT, withdrawal is FLOAT -> CASH.
-   // Both currencies are inferred from the selected Treasury accounts.
-   const cashCode=drawer.selectedOptions?.[0]?.dataset.currency||'';
-   const sourceCode=form.dataset.operation==='cash_in'?cashCode:code;
+  function syncMarketCurrency(){
+   const market=network.selectedOptions?.[0]?.dataset.marketCurrency||network.dataset.marketCurrency;
+   if(market)currency.value=market;
+   if(currencyField)currencyField.hidden=Boolean(market);
+  }
+  function updateAccounts(){
+   const code=currency.value;
+   const pair=choices.get([network.value,code,cashCurrency.value].join(':'));
+   wallet.value=pair?.walletId||'';
+   drawer.value=pair?.cashId||'';
+   if(policy)policy.value=pair?.feeTreatment||'';
+   form.dataset.currency=code;
+   form.dataset.currencyLabel=currencyLabel(code);
+   if(phone)phone.placeholder={UGX:'+256...',SSP:'+211...',KES:'+254...'}[code]||'International number...';
+   const sourceCode=isWithdrawal()?code:cashCurrency.value;
    amount.pattern=sourceCode==='UGX'?'[0-9]{1,11}':'[0-9]{1,11}([.][0-9]{1,2})?';
-   if(entryCurrencyLabel)entryCurrencyLabel.textContent=sourceCode==='KES'?'KSH':sourceCode;
-   if(entryAmountLabel)entryAmountLabel.textContent=form.dataset.operation==='cash_in'?'Customer cash received':'Wallet withdrawal amount';
+   if(entryCurrencyLabel)entryCurrencyLabel.textContent=currencyLabel(sourceCode);
+   if(entryAmountLabel)entryAmountLabel.textContent=isWithdrawal()?'Wallet withdrawal amount':'Customer cash received';
+   if(providerLabel)providerLabel.textContent=isWithdrawal()?'Float received from recipient':'Float deposited to recipient';
    for(const stat of form.querySelectorAll('[data-balance-kind]')){
     stat.hidden=(stat.dataset.balanceKind==='wallet'&&stat.dataset.balanceAccount!==wallet.value)||
      (stat.dataset.balanceKind==='cash'&&stat.dataset.balanceAccount!==drawer.value);
    }
+   return pair;
   }
   function showError(text){
    if(message)message.textContent=text;
@@ -133,13 +129,12 @@
    return true;
   }
   function confirmCurrentQuote(){
-   const w=wallet.selectedOptions?.[0],d=drawer.selectedOptions?.[0];
    if(expiresAt&&Date.now()>=expiresAt){
-    expired(w.dataset.currency,d.dataset.currency);
+    expired(currency.value,cashCurrency.value);
     return false;
    }
-   if(!ready||!w?.value||!d?.value)return false;
-   if(w.dataset.currency!==d.dataset.currency&&(!rateId.value||!providerAmount.value)){
+   if(!ready||!wallet.value||!drawer.value)return false;
+   if(currency.value!==cashCurrency.value&&(!rateId.value||!providerAmount.value)){
     showError('Check the exchange rate before recording.');
     return false;
    }
@@ -152,23 +147,24 @@
   function refresh(){
    resetQuote();
    clearRateNotice();
-   updateWallet();
+   const pair=updateAccounts();
    const withdrawal=isWithdrawal();
    if(rateSettings)rateSettings.href='/tenant/mobile-money/'+(withdrawal?'cash-out':'cash-in')+'?fx=1#mobile-money-rate-settings';
-   const w=wallet.selectedOptions?.[0],d=drawer.selectedOptions?.[0];
-   const wc=w?.dataset.currency||'',dc=d?.dataset.currency||'';
-   const same=Boolean(w?.value&&d?.value&&wc===dc);
-   const different=Boolean(w?.value&&d?.value&&wc!==dc);
-   if(mode)mode.textContent=same?'Same currency · no exchange':different?'Different currency · automatic Forex':'Select wallet and cash drawer';
-   if(cashCode)cashCode.textContent=dc?'('+ (dc==='KES'?'KSH':dc)+')':'';
-   if(totalLabel)totalLabel.textContent=form.dataset.operation==='cash_out'?'Cash paid to customer':'Cash received from customer';
+   const wc=currency.value,dc=cashCurrency.value;
+   const hasAccounts=Boolean(pair?.walletId&&pair?.cashId);
+   if(mode)mode.textContent=hasAccounts?(wc===dc?'Same-currency Mobile Money':'Cross-currency Mobile Money'):'Choose currencies';
+   if(cashCode)cashCode.textContent=dc?'('+currencyLabel(dc)+')':'';
+   if(totalLabel)totalLabel.textContent=withdrawal?'Cash paid to customer':'Cash received from customer';
    const amountText=String(amount.value||'').trim();
    const sourceCode=form.dataset.operation==='cash_in'?dc:wc;
    const scale=sourceCode==='UGX'?0:2;
    const valid=(scale===0?/^[1-9][0-9]{0,10}$/:/^(?:0|[1-9][0-9]{0,10})(?:\.[0-9]{1,2})?$/).test(amountText)&&Number(amountText)>0;
    const amountPrompt=withdrawal?'Enter the provider wallet withdrawal amount.':'Enter the actual cash amount received from the customer.';
-   if(!w?.value||!d?.value){showError('Choose an active wallet and your actual physical cash drawer.');submit.disabled=true;return;}
-   if(same){
+   if(!hasAccounts){
+    showError(pair?.issue||(wc&&dc?`Set up and reconcile a ${network.value} ${currencyLabel(wc)} wallet in Money accounts.`:'Choose the provider and cash currencies.'));
+    return;
+   }
+   if(wc===dc){
     if(!valid){showError(amountPrompt);return;}
     const minor=wc==='UGX'?BigInt(amountText):
       BigInt((amountText.split('.')[0]||'0'))*100n+
@@ -180,7 +176,7 @@
     const feeMinor=wc==='UGX'?BigInt(feeText):
       BigInt(feeText.split('.')[0])*100n+
       BigInt((feeText.split('.')[1]||'').padEnd(2,'0')||'0');
-    const treatment=w.dataset.feeTreatment||'record_only';
+    const treatment=pair.feeTreatment||'record_only';
     if(treatment==='wallet_commission'){
      showError('The wallet has a legacy commission policy. Ask the owner to change it to Record only before booking funds.');
      submit.disabled=true;return;
@@ -190,14 +186,12 @@
      submit.disabled=true;return;
     }
     const cashMinor=minor+(treatment==='payment_collected'?(withdrawal?-feeMinor:feeMinor):0n);
-    const cashAvailable=d.dataset.expectedMinor, floatAvailable=w.dataset.expectedMinor;
-    const available=withdrawal?cashAvailable:floatAvailable;
+    const available=withdrawal?pair.cashMinor:pair.walletMinor;
     const required=withdrawal?cashMinor:minor;
     if(!/^[0-9]+$/.test(available||'')||BigInt(available)<required){
      showError('Insufficient '+(withdrawal?'physical cash':'electronic float')+' in the selected account.');
      submit.disabled=true;return;
     }
-    if(mode)mode.textContent='Same-currency Mobile Money';
     if(cashText)cashText.textContent=format(cashMinor,dc);
     if(total)total.textContent=format(cashMinor,dc);
     if(providerText)providerText.textContent=format(minor,wc);
@@ -215,8 +209,8 @@
     try{
      const url=new URL('/tenant/mobile-money/fx/preview',location.origin);
      url.searchParams.set('operation',withdrawal?'withdraw_provider_receive_cash':'deposit_cash_send_provider');
-     url.searchParams.set('walletAccountId',w.value);
-     url.searchParams.set('cashAccountId',d.value);
+     url.searchParams.set('walletAccountId',pair.walletId);
+     url.searchParams.set('cashAccountId',pair.cashId);
      if(valid)url.searchParams.set(withdrawal?'providerAmount':'cashAmount',amountText);
      else url.searchParams.set('rateOnly','1');
      const response=await fetch(url.toString(),{credentials:'same-origin',cache:'no-store',
@@ -229,7 +223,7 @@
       else showError(text);
       return;
      }
-     if(result.walletAccountId!==w.value||result.cashAccountId!==d.value||
+     if(result.walletAccountId!==pair.walletId||result.cashAccountId!==pair.cashId||
        result.providerCurrency!==wc||result.cashCurrency!==dc)throw new Error('Quote account mismatch');
      if(!watchExpiry(result,wc,dc))return;
      if(rateRow)rateRow.hidden=false;
@@ -240,15 +234,14 @@
       return;
      }
      if(!valid){showError(amountPrompt);return;}
-     const availableMinor=String(d.dataset.expectedMinor||'');
-     const walletMinor=String(w.dataset.expectedMinor||'');
      const debit=withdrawal?BigInt(result.cashAmountMinor):BigInt(result.providerAmountMinor);
-     const availableAmount=withdrawal?availableMinor:walletMinor;
+     const availableAmount=withdrawal?pair.cashMinor:pair.walletMinor;
      if(!/^[0-9]+$/.test(availableAmount)||BigInt(availableAmount)<debit)
       throw new Error('Insufficient '+(withdrawal?dc+' physical cash':wc+' electronic float')+' for this exchange');
      rateId.value=result.rateId;rateVersion.value=String(result.rateVersion);
      cashAmount.value=result.cashAmountMinor;
      providerAmount.value=result.providerAmountMinor;
+     form.dispatchEvent(new Event('classicfin:mobile-fx-quote'));
      if(cashText)cashText.textContent=format(result.cashAmountMinor,dc);
      if(total)total.textContent=format(result.cashAmountMinor,dc);
      if(providerText)providerText.textContent=format(result.providerAmountMinor,wc);
@@ -260,16 +253,17 @@
     }
    },240);
   }
-  wallet.addEventListener('change',()=>{
-   const current=wallet.selectedOptions?.[0];
-   if(current?.value&&network.value!==current.dataset.network)network.value=current.dataset.network;
+  network.addEventListener('change',()=>{
+   syncMarketCurrency();
+   form.dispatchEvent(new Event('classicfin:mobile-fx-quote'));
    refresh();
   });
-  network.addEventListener('change',()=>{selectWallet();refresh();});
-  drawer.addEventListener('change',refresh);
+  currency.addEventListener('change',refresh);
+  cashCurrency.addEventListener('change',refresh);
   amount.addEventListener('input',refresh);
   fee?.addEventListener('change',refresh);
   fee?.addEventListener('input',refresh);
+  form.addEventListener('reset',()=>queueMicrotask(()=>{syncMarketCurrency();refresh();}));
   form.addEventListener('classicfin:submit-restored',()=>setReady(ready));
   retryRate?.addEventListener('click',refresh);
   rateSettings?.addEventListener('click',event=>{
@@ -280,8 +274,8 @@
    const settingsForm=settings.querySelector('form');
    const from=settingsForm?.elements.namedItem('fromCurrency'),to=settingsForm?.elements.namedItem('toCurrency');
    const side=settingsForm?.elements.namedItem('side');
-   if(from)from.value=wallet.selectedOptions[0]?.dataset.currency||'';
-   if(to)to.value=drawer.selectedOptions[0]?.dataset.currency||'';
+   if(from)from.value=currency.value;
+   if(to)to.value=cashCurrency.value;
    if(side)side.value=rateSide().toLowerCase();
    settings.querySelector('summary')?.focus();
   });
@@ -327,7 +321,7 @@
     }finally{clearTimeout(timeout);saving=false;delete form.dataset.operationSaving;setReady(ready);}
    });
   }
-  selectWallet();refresh();
+  syncMarketCurrency();refresh();
  }
  function handleRateIssue(form,code,message){
   const handle=handlers.get(form);

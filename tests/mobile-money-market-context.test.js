@@ -22,26 +22,17 @@ test('market has only one network and no invented extra USD currency',()=>{
  assert.deepEqual(markets([wallet('MTN','USD')]),[],'MTN Uganda cannot be advertised with USD');
  assert.equal(preferred([wallet('MTN','UGX',{reconciliation:'mismatch'})]),null);
 });
-test('cash-drawer association is configured once by owner and enforced in funds ledger',()=>{
+test('existing owner configurations remain valid for legacy Mobile Money instructions',()=>{
  const schema=file('src/tenant/treasury/models.js');
  const config=file('src/tenant/treasury/service.js');
  const funds=file('src/tenant/services/mobileMoneyFunds.service.js');
  const view=file('src/views/tenant/treasury/detail.ejs');
- const form=['_funds-context.ejs','_funds-wallet-account.ejs','_funds-cash-account.ejs']
-  .map(name=>file('src/views/tenant/mobile-money/'+name)).join('\n');
- const scripts=file('public/js/dashboard.js');
  assert.match(schema,/cashDrawerAccountId/);
  assert.match(config,/account\.operatorId&&String\(drawer\.operatorId\)/);
  assert.match(config,/status:'active',reconciliationState:'matched'/);
  assert.match(funds,/wallet\.cashDrawerAccountId/);
  assert.match(funds,/values\.paymentAccountId&&String\(values\.paymentAccountId\)/);
  assert.match(view,/name="cashDrawerAccountId"/);
- assert.match(form,/data-cash-drawer/);
- assert.match(scripts,/paymentField.hidden=true/);
- assert.match(form,/<label class="field" data-payment-account-field/);
- assert.match(form,/preferredSSP/);
- assert.match(form,/name="paymentAccountId"/);
- assert.match(file('public/js/mobile-money-unified.js'),/cashAccountId/);
 });
 
 test('dashboard does not attribute Airtel or shared branch cash to MTN without explicit mapping',()=>{

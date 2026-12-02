@@ -7,7 +7,9 @@ const { randomUUID } = require('node:crypto');
 const { resolveTransactionBranch } = require('../services/transactionBranch.service');
 const { withoutReadView, readScope } = require('../services/branchView.service');
 const { hasModuleForUser, hasPermission } = require('../services/moduleAccess.service');
-const { bankingRequestModel, branchModel, cashSessionModel } = require('../models');
+const { selectCurrencyAccount, withOpenCashDrawers } = require('../services/currencyFundsSelection.service');
+const { currencyLabel } = require('../../config/currencies');
+const { bankingRequestModel, branchModel } = require('../models');
 const { models: fundedModels } = require('../funded/models');
 const { accountModel } = require('./models');
 const { id, key, fail } = require('./validation');
@@ -30,28 +32,38 @@ async function operatingContext(conn, tenant, actor, session = null) {
 
 async function paymentAccounts(conn, current, currency, session = null) {
   const accounts = await funded.availableAccounts(conn, current.tenant, current.actor, current.branch._id, 'banking', { currency, session });
-  const shift = await cashSessionModel(conn).findOne({
-    branchId: current.branch._id, operatorId: current.actor.id, currency, status: 'open', openingVerifiedAt: { $ne: null }
-  }).select('treasuryAccountId').session(session).lean();
-  return accounts.filter(account => Object.hasOwn(paymentChannels, account.kind) &&
-    (account.kind !== 'cash' || (shift && (!shift.treasuryAccountId || String(shift.treasuryAccountId) === String(account._id)))));
+  return withOpenCashDrawers(conn, current.actor, current.branch._id,
+    accounts.filter(account => Object.hasOwn(paymentChannels, account.kind)), session);
+}
+
+function depositFundsChoice(accounts, currency, actorId) {
+  const { status, account } = selectCurrencyAccount(accounts, { currency, actorId, kinds: ['cash', 'wallet', 'bank'] });
+  if (account) return { account };
+  const label = currencyLabel(currency);
+  return { issue: status === 'ambiguous'
+    ? `Set one default ${label} receiving account in Money Accounts.`
+    : `Open Cash Day for a ${label} cash drawer or set up a ready ${label} account in Money Accounts.` };
 }
 
 async function options(conn, tenant, actor, account) {
-  if (account.status !== 'active' || account.customer?.status !== 'active') return [];
+  if (account.status !== 'active' || account.customer?.status !== 'active') return null;
   try {
     const current = await operatingContext(conn, tenant, actor);
-    if (String(account.branchId) !== String(current.branch._id)) return [];
-    return await paymentAccounts(conn, current, account.currency);
+    if (String(account.branchId) !== String(current.branch._id)) return null;
+    return depositFundsChoice(await paymentAccounts(conn, current, account.currency), account.currency, current.actor.id);
   } catch (error) {
-    if ([403, 409].includes(error.status)) return [];
+    if ([403, 409].includes(error.status)) return null;
     throw error;
   }
 }
 
 async function request(conn, tenant, actor, accountId, input = {}) {
   const customerAccountId = id(accountId);
-  const cashAccountId = id(input.cashAccountId);
+  const requestedAccount = input.cashAccountId ? id(input.cashAccountId) : null;
+  const expectedAccount = input.expectedCurrencyAccountId !== undefined ? id(input.expectedCurrencyAccountId) : null;
+  if (requestedAccount && expectedAccount && requestedAccount !== expectedAccount) {
+    throw fail('The account for this currency changed. Refresh before recording the deposit.', 409);
+  }
   const idempotencyKey = key(input.idempotencyKey).toLowerCase();
   await funded.prepareIndexes(conn);
   const session = await conn.startSession();
@@ -65,18 +77,26 @@ async function request(conn, tenant, actor, accountId, input = {}) {
     if (!account) throw fail('Choose a customer account in your operating branch', 404);
 
     const prior = await fundedModels(conn).execution.findOne({ idempotencyKey }).session(session).lean();
-    let paymentChannel;
+    let paymentChannel, cashAccountId;
     if (prior) {
       if (String(prior.createdBy) !== current.actor.id || prior.sourceType !== 'banking' ||
           prior.sourceSnapshot.kind !== 'deposit_request' || prior.sourceSnapshot.customerAccountId !== customerAccountId) {
         throw fail('Deposit reference already used', 409);
       }
       paymentChannel = prior.sourceSnapshot.paymentChannel;
+      cashAccountId = requestedAccount || expectedAccount || id(prior.accounts.cashAccountId);
     } else {
       if (account.status !== 'active') throw fail('This customer account must be active to receive a deposit', 409);
       const available = await paymentAccounts(conn, current, account.currency, session);
-      const receivedIn = available.find(candidate => String(candidate._id) === cashAccountId);
-      if (!receivedIn) throw fail('Choose a verified funds account in this currency. Cash requires an open cash day.', 409);
+      const funds = requestedAccount && !expectedAccount
+        ? { account: available.find(candidate => String(candidate._id) === requestedAccount) }
+        : depositFundsChoice(available, account.currency, current.actor.id);
+      const receivedIn = funds.account;
+      if (!receivedIn) throw fail(funds.issue || 'Choose a verified funds account in this currency. Cash requires an open cash day.', 409);
+      cashAccountId = id(receivedIn._id);
+      if (expectedAccount && expectedAccount !== cashAccountId) {
+        throw fail('The account for this currency changed. Refresh before recording the deposit.', 409);
+      }
       if (receivedIn.kind === 'cash') {
         // Serialize with day closing and link a valid legacy unbound shift.
         await cash.bindFundAccount(conn, session, receivedIn, receivedIn.bookBalanceMinor);

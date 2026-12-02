@@ -19,17 +19,18 @@ test('MTN Uganda owner and transaction page use provider UGX, not unrelated bran
 });
 
 test('the existing real drawer is used by its assigned operator, never impersonated by Tenant Owner',()=>{
- const funds=source('src/tenant/services/mobileMoneyFunds.service.js');
- const js=source('public/js/dashboard.js');
- const entry=source('src/views/tenant/mobile-money/_entry-form.ejs');
- assert.match(funds,/operatorId:authorization\.actor\.id/);
- assert.match(funds,/wallet\.cashDrawerAccountId/);
- assert.match(funds,/eligible\.length!==1/);
- assert.match(funds,/do not create a duplicate cash drawer/);
- assert.match(js,/validAccounts\.length===0/);
- assert.match(js,/Sign in as the operator assigned to the physical drawer/);
- assert.match(entry,/data-momo-account-notice/);
- assert.match(js,/paymentField\.hidden=true/);
+ const {entryPairs}=require('../src/tenant/services/mobileMoneyFunds.service');
+ const ready={state:'active',reconciliation:'matched',expectedMinor:'1000'};
+ const wallet={...ready,id:'wallet',kind:'wallet',network:'MTN',currency:'UGX',shared:true,cashDrawerAccountId:'old-link'};
+ const other={...ready,id:'old-link',kind:'cash',currency:'UGX',assignedToOperator:false,postingReady:true};
+ const assigned={...ready,id:'my-drawer',kind:'cash',currency:'UGX',assignedToOperator:true,postingReady:true};
+ const branch={currency:'UGX',currencies:['UGX']};
+ const [pair]=entryPairs({wallets:[wallet],paymentAccounts:[other,assigned]},branch,'owner');
+ assert.equal(pair.wallet.id,'wallet');
+ assert.equal(pair.cash.id,'my-drawer');
+ const [missing]=entryPairs({wallets:[wallet],paymentAccounts:[other]},branch,'owner');
+ assert.equal(missing.cash,null);
+ assert.match(missing.issue,/Set up your UGX cash drawer/);
 });
 
 test('the two public provider tables can be quoted but never posted as agent income',()=>{

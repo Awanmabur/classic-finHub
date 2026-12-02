@@ -193,6 +193,9 @@ async function main(){
   await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,{...quoteInput(),operation:'sell'}),e=>e.status===409,
    'Sell must not accept an approved Buy rate');
   const input=quoteInput(),created=await forex.createQuote(a.conn,a.tenant,maker,input);
+  const usedRate=await rates.findById(active._id).lean();
+  assert.equal(usedRate.revision,active.revision,'forward and reverse quotes keep the approved price version stable');
+  assert.equal(usedRate.usageSequence,2,'two committed uses still fence the active rate');
   assert.equal(created.quote.status,'quoted');assert.equal(created.quote.targetMinor.toString(),'550');
   assert.equal(created.quote.operation,'buy');assert.equal(created.quote.capture.commission,'0');assert.equal(created.quote.capture.externalReference,'FX-SLIP');
   await assert.rejects(forex.createQuote(a.conn,a.tenant,maker,{...input,commission:'0.2'}),e=>e.status===409,

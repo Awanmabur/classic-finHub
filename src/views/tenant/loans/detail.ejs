@@ -1,3 +1,5 @@
+<% const accountChoices=data.accountChoices||[];
+   const readyAccount=accountChoices.some(choice=>choice.currency===data.loan.currency&&choice.accountId); %>
 <section class="view show" id="loanDetail">
  <section class="card"><div class="cardHead"><div><b>Loan <%= data.loan.applicationRef %></b><br><span>Original contract remains traceable after every repayment</span></div><a class="btn" href="/tenant/loans">All loans</a></div>
   <div class="cardBody">
@@ -14,9 +16,9 @@
  <p class="tiny">Money is deducted only after final submission against a real authorized funds account. This does not initiate an external provider payment.</p>
  <form method="post" action="/tenant/loans/<%= data.loan._id %>/disburse" class="retailForm">
   <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-  <label class="field">Pay from actual account<select class="control" name="accountId" required><option value="">Choose cash, wallet or bank account</option><% data.funds.filter(a=>a.currency===data.loan.currency&&String(a.branchId)===String(data.loan.branchId)).forEach(a=>{ %><option value="<%= a._id %>"><%= a.name %> · <%= a.currency %></option><% }) %></select></label>
-  <label class="field">Verified disbursement evidence reference<input class="control" name="reference" minlength="6" maxlength="120" required></label>
-  <div class="retailWide"><button class="btn btnPrimary" type="submit">Confirm disbursement and deduct funds</button></div>
+  <label class="field retailWide">Verified disbursement evidence reference<input class="control" name="reference" minlength="6" maxlength="120" required></label>
+  <div class="retailWide"><%- include('../partials/currency-account',{choices:accountChoices,initialCurrency:data.loan.currency,methodField:'',currencyField:'',label:'Pay from'}) %></div>
+  <div class="retailWide"><button class="btn btnPrimary" type="submit" <%= readyAccount?'':'disabled' %>>Confirm disbursement and deduct funds</button></div>
  </form></div></section><% } %>
  <% if(data.canDecline){ %><details class="card" style="margin-top:14px"><summary class="cardHead">Decline this application</summary><div class="cardBody">
   <form method="post" action="/tenant/loans/<%= data.loan._id %>/review" class="retailForm">
@@ -30,9 +32,9 @@
  <form method="post" action="/tenant/loans/<%= data.loan._id %>/repay" class="retailForm">
   <input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="idempotencyKey" value="<%= data.uuid %>">
   <label class="field">Amount received (<%= data.loan.currency %>)<input class="control" name="amount" inputmode="decimal" required></label>
-  <label class="field">Received into account<select class="control" name="accountId" required><option value="">Choose real receiving account</option><% data.funds.filter(a=>a.currency===data.loan.currency&&String(a.branchId)===String(data.loan.branchId)).forEach(a=>{ %><option value="<%= a._id %>"><%= a.name %></option><% }) %></select></label>
-  <label class="field retailWide">Verified receipt reference<input class="control" name="reference" minlength="6" maxlength="120" required></label>
-  <div class="retailWide"><button class="btn btnPrimary" type="submit">Confirm repayment received</button></div>
+  <label class="field">Verified receipt reference<input class="control" name="reference" minlength="6" maxlength="120" required></label>
+  <div class="retailWide"><%- include('../partials/currency-account',{choices:accountChoices,initialCurrency:data.loan.currency,methodField:'',currencyField:'',label:'Receive into'}) %></div>
+  <div class="retailWide"><button class="btn btnPrimary" type="submit" <%= readyAccount?'':'disabled' %>>Confirm repayment received</button></div>
  </form></div></section><% } %>
  <section class="card" style="margin-top:14px"><div class="cardHead"><b>Repayment history</b><span>Immutable journal-linked receipts</span></div>
   <% const reversedIds=new Set((data.corrections||[]).map(x=>String(x.paymentId)));

@@ -18,6 +18,7 @@ const executionSchema=new Schema({
   rateId:{type:O,required:true,immutable:true},
   rateDecimal:{type:String,required:true,immutable:true},
   rateSourceDecimal:{type:String,immutable:true},
+  rateSide:{type:String,enum:['buy','sell'],immutable:true},
   rateVersion:{type:Number,required:true,immutable:true},
   rateExpiresAt:{type:Date,required:true,immutable:true}
  },{_id:false,strict:'throw'}),default:null,immutable:true},

@@ -25,12 +25,12 @@ module.exports=function expensesRoutes({renderTenant}){
   renderTenant(req,res,'expenses/index','Expenses','Daily expenses with vendor, method, reference, and amount.',{
    records,permissions:permissions(req.user),idempotencyKey:crypto.randomUUID(),format:mobile.formatMoneyMinor,openModal:req.path.endsWith('/new'),
    currencyChoices:require('../services/branchCurrency.service').options(req.operationBranch),selectedCurrency:req.operationBranch?require('../services/branchCurrency.service').resolve(req.operationBranch,req.query.currency):null,
-   fundChoices:await expenses.fundChoices(req.tenantDb,req.tenant,req.user)});
+   automaticFunds:await expenses.automaticFundChoices(req.tenantDb,req.tenant,req.user,req.operationBranch)});
  }catch(error){next(error);}}
  router.get('/expenses',page);router.get('/expenses/new',requirePermission('expenses.create'),page);
  router.post('/expenses',requirePermission('expenses.create'),throttle,async(req,res,next)=>{try{
   const result=await expenses.create(req.tenantDb,req.tenant,req.user,req.body,{requireFunds:true});
-  flash(req,'good',result.duplicate?'This expense is already recorded; no duplicate debit was made.':'Expense finalized. The selected source account has been debited exactly once, with a permanent audit record.');
+  flash(req,'good',result.duplicate?'This expense is already recorded; no duplicate debit was made.':'Expense recorded and deducted from its currency account.');
   require('../services/branchView.service').followRecord(req,result.record);
   res.redirect(303,`/tenant/expenses/${result.record._id}`);
  }catch(error){next(error);}});

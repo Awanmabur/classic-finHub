@@ -17,6 +17,7 @@ const schema=new mongoose.Schema({
  note:{type:String,required:true,maxlength:400,immutable:true},
  reviewedBy:{type:O},reviewedAt:{type:Date},reviewNote:{type:String,maxlength:400},
  retiredBy:{type:O,default:null},retiredAt:{type:Date,default:null},retireNote:{type:String,default:'',maxlength:400},
+ usageSequence:{type:Number,default:0,min:0},
  revision:{type:Number,default:0,min:0}
 },{strict:'throw',timestamps:true,versionKey:false});
 schema.index({branchId:1,fromCurrency:1,toCurrency:1,status:1,createdAt:-1});

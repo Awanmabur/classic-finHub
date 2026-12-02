@@ -30,8 +30,8 @@ async function main(){
  const owner=await person('Tenant Owner'),maker=await person('Mobile Money Operator'),reviewer=await person('Reconciliation Officer'),other=await person('Mobile Money Operator');
  const shift=await cash.open(conn,tenant,maker,{currency:'KES',openingCash:'1000.00'});await cash.decideOpening(conn,tenant,reviewer,shift._id,{decision:'approve',note});
  await assert.rejects(expenses.create(conn,tenant,maker,{expenseType:'Unconfigured bank expense',currency:'KES',amount:'5.00',paymentMethod:'Bank',reference:'PENDING-SOURCE',
-  idempotencyKey:crypto.randomUUID(),sourcePolicy:'legacy_untracked',requireFunds:false},{requireFunds:true}),{status:400},
-  'Real web expenses cannot be saved without selecting the exact cash, bank, or wallet source');
+  idempotencyKey:crypto.randomUUID(),sourcePolicy:'legacy_untracked',requireFunds:false},{requireFunds:true}),{status:409},
+  'Real web expenses require a ready account for the expense currency and payment method');
  assert.equal(await expenseModel(conn).countDocuments(),0,'Missing debit source creates no pending record or journal');
  const readShift=async()=>core.cashSessionModel(conn).findById(shift._id).lean();
  async function openFund(kind,name,amount,network=''){
@@ -43,7 +43,7 @@ async function main(){
  const cashFund=await openFund('cash','cash_fund','1000.00'),bankFund=await openFund('bank','bank_fund','500.00'),walletFund=await openFund('wallet','wallet_fund','200.00','M-Pesa');
  const balance=async account=>String((await models(conn).account.findById(account._id)).bookBalanceMinor);
  const body=(extra={})=>({expenseType:'Office transport',currency:'KES',amount:'100.00',paymentMethod:'Cash',vendor:'Reviewed vendor',reference:`VOUCHER-${nonce}`,description:'Actual operating expense with source evidence',idempotencyKey:crypto.randomUUID(),...extra});
- const cashInput=body({treasuryAccountId:String(cashFund._id)}),record=(await expenses.create(conn,tenant,maker,cashInput,{requireFunds:true})).record;
+ const cashInput=body({expectedCurrencyAccountId:String(cashFund._id)}),record=(await expenses.create(conn,tenant,maker,cashInput,{requireFunds:true})).record;
 
  assert.equal(record.sourcePolicy,'funded_required');assert.equal(record.status,'approved');
  assert(record.treasuryBatchId);assert.equal(await balance(cashFund),'90000');
@@ -52,6 +52,7 @@ async function main(){
  assert.equal(await balance(cashFund),'90000');
  assert.equal(await models(conn).batch.countDocuments({sourceType:'expenses'}),1);
  await assert.rejects(expenses.create(conn,tenant,maker,{...cashInput,treasuryAccountId:String(bankFund._id)},{requireFunds:true}),{status:409});
+ await assert.rejects(expenses.create(conn,tenant,maker,body({expectedCurrencyAccountId:String(bankFund._id)}),{requireFunds:true}),{status:409});
  await assert.rejects(expenses.create(conn,tenant,other,body({treasuryAccountId:String(cashFund._id)}),{requireFunds:true}),{status:403});
  await assert.rejects(expenses.review(conn,tenant,reviewer,record._id,{decision:'approve',note}),{status:409});
  let posted=await expenseModel(conn).findById(record._id).lean();assert(posted.treasuryBatchId);
@@ -74,16 +75,23 @@ async function main(){
  await assert.rejects(expenses.create(conn,tenant,maker,body({amount:'2000.00',treasuryAccountId:String(cashFund._id)}),{requireFunds:true}),{status:409});
  assert.equal(await expenseModel(conn).countDocuments(),recordsBefore);
  assert.equal(await balance(cashFund),'100000');assert.equal(await models(conn).batch.countDocuments({}),batchesBefore);
- const bank=(await expenses.create(conn,tenant,maker,body({paymentMethod:'Bank',amount:'25.45',treasuryAccountId:String(bankFund._id)}),{requireFunds:true})).record;
+ const bank=(await expenses.create(conn,tenant,maker,body({paymentMethod:'Bank',amount:'25.45'}),{requireFunds:true})).record;
  assert.equal(bank.status,'approved');assert.equal(await balance(bankFund),'47455');assert.equal(String((await readShift()).provisionalMovementMinor),'0');
- const wallet=(await expenses.create(conn,tenant,maker,body({paymentMethod:'Mobile Money',amount:'50.00',treasuryAccountId:String(walletFund._id)}),{requireFunds:true})).record;
+ await core.tenantUserModel(conn).updateOne({_id:maker.id},{$set:{allowedModules:['expenses']},$inc:{authVersion:1}});maker.authVersion=1;
+ const scoped=await treasury.access(conn,tenant,maker);
+ await assert.rejects(treasury.loadAccount(conn,scoped,walletFund._id),{status:404},
+  'Expense permission must not grant ordinary Mobile Money wallet access');
+ const choices=await expenses.automaticFundChoices(conn,tenant,maker,branch);
+ assert.equal(choices.find(choice=>choice.currency==='KES'&&choice.method==='Mobile Money').accountId,String(walletFund._id));
+ const walletInput=body({paymentMethod:'Mobile Money',amount:'50.00',expectedCurrencyAccountId:String(walletFund._id)});
+ const wallet=(await expenses.create(conn,tenant,maker,walletInput,{requireFunds:true})).record;
  assert.equal(wallet.status,'approved');assert.equal(await balance(walletFund),'15000');assert.equal(String((await readShift()).provisionalMovementMinor),'0');
 
  const beforeRevoked=await models(conn).batch.countDocuments({});
  await core.tenantUserModel(conn).updateOne({_id:maker.id},{$set:{allowedModules:[]},$inc:{authVersion:1}});
  await assert.rejects(expenses.create(conn,tenant,maker,body({paymentMethod:'Mobile Money',amount:'10.00',treasuryAccountId:String(walletFund._id)}),{requireFunds:true}),{status:403});
  assert.equal(await balance(walletFund),'15000');assert.equal(await models(conn).batch.countDocuments({}),beforeRevoked);
- await core.tenantUserModel(conn).updateOne({_id:maker.id},{$set:{allowedModules:modules},$inc:{authVersion:1}});maker.authVersion=2;
+ await core.tenantUserModel(conn).updateOne({_id:maker.id},{$set:{allowedModules:modules},$inc:{authVersion:1}});maker.authVersion=3;
  const checkpoint=await treasury.requestObservation(conn,tenant,maker,walletFund._id,{kind:'checkpoint',actualBalance:'100.00',observedAt:new Date().toISOString(),evidenceType:'provider_app',
   evidenceReference:`PROVIDER-CHECK-${nonce}`,note,idempotencyKey:crypto.randomUUID()});await treasury.reviewObservation(conn,tenant,owner,checkpoint.observation._id,{decision:'approve',note});
 

@@ -24,7 +24,7 @@
  <section class="card" id="loan-applications" style="margin-top:14px">
   <div class="cardHead"><div><b>Loan applications</b><br><span>Borrowers, fixed loan terms and recorded disbursements</span></div></div>
   <div class="cardBody">
-   <p class="tiny">Record the disbursement after handing over the funds. Repayments allocate interest before principal and update the selected receiving account.</p>
+   <p class="tiny">Record the disbursement after handing over the funds. Repayments cover interest first and update the account for the loan currency.</p>
    <% if(data.canCreate&&data.branch){ %>
     <form method="post" action="/tenant/loans/applications" class="retailForm">
      <input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="idempotencyKey" value="<%= data.uuid %>">

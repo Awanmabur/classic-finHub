@@ -5,6 +5,7 @@ const fundsModels=require('../treasury/models');
 const core=require('../models');
 const directory=require('../customerAccounts/models');
 const {hasModuleForUser,hasPermission}=require('./moduleAccess.service');
+const {selectCurrencyAccount}=require('./currencyFundsSelection.service');
 function fail(message,status=409){return Object.assign(new Error(message),{status});}
 function oid(value){if(!/^[a-f0-9]{24}$/i.test(String(value||'')))throw fail('Choose a valid funds account',400);return new Types.ObjectId(String(value));}
 function money(value,currency){return require('./mobileMoney.service').formatMoneyMinor(value,currency);}
@@ -16,11 +17,11 @@ function summary(account){return {id:String(account._id),name:account.name,kind:
 // posting: the operator must also have a verified, matching cash shift.
 function cashPostingStatus(account,shift){
  if(account.kind!=='cash')return {postingReady:false,postingReason:'Not a physical cash drawer'};
- if(!shift)return {postingReady:false,postingReason:'Open and verify the cash shift for this currency first'};
+ if(!shift)return {postingReady:false,postingReason:'Open the Cash Day for this currency'};
  if(shift.status==='pending_open'||!shift.openingVerifiedAt)
-  return {postingReady:false,postingReason:'Cash shift opening is awaiting independent verification'};
+  return {postingReady:false,postingReason:'Finish opening the Cash Day'};
  if(shift.status!=='open')
-  return {postingReady:false,postingReason:'Cash shift is not open; complete shift reconciliation first'};
+  return {postingReady:false,postingReason:'Reconcile the Cash Day before recording a transaction'};
  if(shift.treasuryAccountId&&String(shift.treasuryAccountId)!==String(account._id))
   return {postingReady:false,postingReason:'The open cash shift belongs to a different cash account'};
  try{
@@ -32,7 +33,7 @@ function cashPostingStatus(account,shift){
  }
  return {postingReady:true,postingReason:''};
 }
-async function context(conn,tenant,actor,branch,{booksOnly=false}={}){
+async function context(conn,tenant,actor,branch,{booksOnly=false,entryOnly=false}={}){
  const trusted=await treasury.access(conn,tenant,actor,{permission:'mobile_money.view',sourceType:'mobile_money'});
  if(!['Tenant Owner','Mobile Money Operator','Branch Manager','Reconciliation Officer','Auditor'].includes(trusted.actor.role)&&
      !hasPermission(trusted.actor,'treasury.view'))
@@ -41,7 +42,7 @@ async function context(conn,tenant,actor,branch,{booksOnly=false}={}){
  // Operators may see only their own/shared funds. An authorized owner or
  // branch supervisor must see all assigned drawers and wallets *within this
  // resolved branch*; otherwise the dashboard falsely reports no accounts.
- const allBranchAccounts=['Tenant Owner','Branch Manager','Reconciliation Officer','Auditor'].includes(trusted.actor.role);
+ const allBranchAccounts=!entryOnly&&['Tenant Owner','Branch Manager','Reconciliation Officer','Auditor'].includes(trusted.actor.role);
  const query={tenantId:trusted.tenant._id,branchId:branch._id,currency:{$in:currencies},status:{$ne:'archived'},
   ...(allBranchAccounts?{}:{$or:[{operatorId:trusted.actor.id},{operatorId:null}]})};
  const funds=fundsModels.models(conn).account.find(booksOnly?{...query,kind:{$in:['cash','wallet']}}:query);
@@ -63,18 +64,66 @@ async function context(conn,tenant,actor,branch,{booksOnly=false}={}){
  for(const shift of shifts){if(!byCurrency.has(shift.currency))byCurrency.set(shift.currency,shift);}
 
  let customerAccounts=[];
- if(hasModuleForUser(trusted.tenant,trusted.actor,'accounts')&&hasPermission(trusted.actor,'accounts.view')){
+ if(!entryOnly&&hasModuleForUser(trusted.tenant,trusted.actor,'accounts')&&hasPermission(trusted.actor,'accounts.view')){
   const rows=await directory.accountModel(conn).aggregate([{$match:{branchId:branch._id,currency:{$in:currencies},status:'active'}},
    {$lookup:{from:directory.customerModel(conn).collection.name,localField:'customerId',foreignField:'_id',as:'customer'}},{$unwind:'$customer'},{$match:{'customer.status':'active'}},{$sort:{accountNumber:1}},{$limit:100}]);
   const postings=rows.length?await core.ledgerPostingModel(conn).aggregate([{$match:{accountId:{$in:rows.map(row=>row.ledgerAccountId)},branchId:branch._id,currency:{$in:currencies}}},{$group:{_id:'$accountId',amount:{$sum:{$cond:[{$eq:['$side','credit']},'$amountMinor',{$multiply:['$amountMinor',-1]}]}}}}]):[];
   const balances=new Map(postings.map(row=>[String(row._id),String(row.amount)]));
   customerAccounts=rows.map(row=>({id:String(row._id),name:row.customer.name,last4:row.accountNumber.slice(-4),currency:row.currency,balance:money(balances.get(String(row.ledgerAccountId))||'0',row.currency)}));
  }
- return {wallets:accounts.filter(account=>account.kind==='wallet').map(account=>({...summary(account),assignedToOperator:String(account.operatorId||'')===String(actor.id),shared:!account.operatorId})),paymentAccounts:accounts.filter(account=>['cash','bank'].includes(account.kind)).map(account=>{
+ const result={wallets:accounts.filter(account=>account.kind==='wallet').map(account=>({...summary(account),assignedToOperator:String(account.operatorId||'')===String(actor.id),shared:!account.operatorId})),paymentAccounts:accounts.filter(account=>['cash','bank'].includes(account.kind)).map(account=>{
   const assigned=String(account.operatorId||'')===String(trusted.actor.id);
   const availability=account.kind==='cash'&&assigned?cashPostingStatus(account,byCurrency.get(account.currency)):{postingReady:false,postingReason:''};
   return {...summary(account),assignedToOperator:assigned,...availability};
  }),customerAccounts,setupHref:'/tenant/treasury'};
+ return entryOnly?result:{...result,entryPairs:entryPairs(result,branch,trusted.actor.id)};
+}
+function selectEntryPair(funds,{network,currency,cashCurrency,actorId}){
+ const ready=account=>account.state==='active'&&account.reconciliation==='matched'&&account.expectedMinor!=null;
+ const asOperated=account=>({...account,operatorId:account.assignedToOperator?actorId:null});
+ const wallets=funds.wallets.filter(wallet=>wallet.network===network&&
+  (wallet.assignedToOperator||wallet.shared)&&ready(wallet)).map(asOperated);
+ const walletChoice=selectCurrencyAccount(wallets,{currency,actorId,kinds:['wallet']});
+ if(walletChoice.status!=='ready')return {wallet:null,cash:null,issue:walletChoice.status==='ambiguous'?
+  `Set a default for your ${network} ${currency} wallet in Money accounts.`:
+  `Set up and reconcile a ${network} ${currency} wallet for this login.`};
+ const wallet=walletChoice.account;
+ const cashAccounts=funds.paymentAccounts.filter(account=>account.kind==='cash'&&account.currency===cashCurrency&&account.assignedToOperator);
+ const eligible=cashAccounts.filter(account=>ready(account)&&account.postingReady).map(asOperated);
+ const cashChoice=selectCurrencyAccount(eligible,{currency:cashCurrency,actorId,kinds:['cash']});
+ if(cashChoice.status!=='ready'){
+  const status=cashAccounts.find(account=>ready(account))?.postingReason;
+  return {wallet,cash:null,issue:cashChoice.status==='ambiguous'?
+   `Set a default for your ${cashCurrency} cash drawer in Money accounts.`:
+   status?`${cashCurrency} cash drawer: ${status}.`:
+   cashAccounts.length?`Reconcile your ${cashCurrency} cash drawer in Money accounts.`:
+   `Set up your ${cashCurrency} cash drawer in Money accounts and open its Cash Day.`};
+ }
+ return {wallet,cash:cashChoice.account,issue:''};
+}
+function entryPairs(funds,branch,actorId){
+ const markets=new Map(funds.wallets.map(wallet=>[`${wallet.network}:${wallet.currency}`,wallet]));
+ const currencies=require('./branchCurrency.service').supported(branch);
+ return [...markets.values()].flatMap(({network,currency})=>currencies.map(cashCurrency=>({
+  network,currency,cashCurrency,...selectEntryPair(funds,{network,currency,cashCurrency,actorId})
+ })));
+}
+async function automaticEntryAccounts(conn,tenant,actor,branch,input){
+ if(!branch?.id&&!branch?._id)throw fail('Select an active operating branch',400);
+ const branchCurrency=require('./branchCurrency.service');
+ const network=input.network;
+ if(!require('../../config/mobileNetworks').networks.includes(network))throw fail('Choose a provider network',400);
+ if(typeof input.currency!=='string'||!input.currency||typeof input.cashCurrency!=='string'||!input.cashCurrency)
+  throw fail('Choose the provider and cash currencies',400);
+ const currency=branchCurrency.resolve(branch,input.currency),cashCurrency=branchCurrency.resolve(branch,input.cashCurrency);
+ const marketCurrency=require('../pricing/networkTariffs').NETWORKS[network]?.currency;
+ if(marketCurrency&&marketCurrency!==currency)throw fail('The provider network requires '+marketCurrency,409);
+ const funds=await context(conn,tenant,actor,branch,{entryOnly:true});
+ const {wallet,cash,issue}=selectEntryPair(funds,{network,currency,cashCurrency,actorId:actor.id});
+ if(issue)throw fail(issue);
+ if((input.walletAccountId&&input.walletAccountId!==wallet.id)||(input.paymentAccountId&&input.paymentAccountId!==cash.id))
+  throw fail('The mapped wallet or cash drawer changed. Reload before recording.',409);
+ return {wallet,cash};
 }
 async function shouldTrack(conn,tenant,values,required){
  if(required||values.walletAccountId)return true;
@@ -173,4 +222,4 @@ async function apply(conn,session,authorization,values,{requireObservation=false
   walletBalanceBeforeMinor:String(wallet.bookBalanceMinor),walletBalanceAfterMinor:String(BigInt(String(wallet.bookBalanceMinor))+walletDelta),walletObservationId:observation?._id||null,
   physicalCashMovementMinor:values.paymentMethod==='Cash'?String(paymentDelta):'0',fundJournalIds:applied.journalIds||[]};
 }
-module.exports={cashPostingStatus,context,summary,shouldTrack,apply,selectFund};
+module.exports={cashPostingStatus,context,summary,entryPairs,automaticEntryAccounts,shouldTrack,apply,selectFund};

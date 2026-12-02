@@ -1,7 +1,5 @@
 <% const formTime=Date.now(),operation=['buy','sell'].includes(data.workspaceOperation)?data.workspaceOperation:'quote';
-   const direct=operation!=='quote',accounts=data.forexAccounts||[];
-   const settlementAccounts=accounts.filter(account=>account.kind!=='forex_stock');
-   const kinds={wallet:'Wallet',cash:'Cash drawer',bank:'Bank',forex_stock:'Currency stock'};
+   const direct=operation!=='quote',accounts=data.forexCurrencyAccounts||{};
    const bankCurrencies=(data.currencyChoices||(typeof currencyOptions==='undefined'?[{code:'UGX'},{code:'USD'},{code:'SSP'},{code:'KES'}]:currencyOptions)).map(option=>option.code);
    const label=code=>code==='KES'?'KSH':code;
    const rateName=operation==='buy'?'Buy':operation==='sell'?'Sell':'Exchange';
@@ -13,8 +11,7 @@
    const directRates=new Set(unexpiredRates.filter(r=>!r.sourceRateDecimal).map(rateKey));
    const availableRates=unexpiredRates.filter(r=>!r.sourceRateDecimal||!directRates.has(rateKey(r)));
    const expiredPairs=(data.expiredPairs||[]).filter(enabled);
-   const firstRate=(direct?availableRates.find(rate=>accounts.some(account=>account.currency===rate.fromCurrency)&&
-    settlementAccounts.some(account=>account.currency===rate.toCurrency)):null)||availableRates[0];
+   const firstRate=(direct?availableRates.find(rate=>accounts[rate.fromCurrency]?.account&&accounts[rate.toCurrency]?.account):null)||availableRates[0];
    const fallbackPair=consideredRates[0]||expiredPairs[0];
    const firstFrom=firstRate?.fromCurrency||fallbackPair?.fromCurrency||operatingCurrencies[0];
    const firstTo=firstRate?.toCurrency||fallbackPair?.toCurrency||operatingCurrencies.find(code=>code!==firstFrom);
@@ -26,7 +23,9 @@
     'No '+rateName+' rate is set for '+label(firstFrom)+' → '+label(firstTo)+' in this branch.';
    const initialMaxValidity=firstRate?Math.min(60,Math.max(5,Math.floor((new Date(firstRate.expiresAt).getTime()-formTime-1000)/60000))):60;
    const initialValidity=Math.min(15,initialMaxValidity);
-   const firstFromAccounts=accounts.some(account=>account.currency===firstFrom),firstToAccounts=settlementAccounts.some(account=>account.currency===firstTo); %>
+   const firstFromAccount=accounts[firstFrom]?.account,firstToAccount=accounts[firstTo]?.account;
+   const accountIssue=code=>accounts[code]?.status==='ambiguous'?'Set a default '+label(code)+' account in Money accounts.':
+    'No ready '+label(code)+' account. Check Money accounts or open Cash Day for that currency.'; %>
 <input type="hidden" name="originModule" value="forex">
 <div class="formSection"><div class="formSectionTitle">Customer and operation</div>
  <div class="row2"><label class="field">Operation<input class="control" value="<%= operation==='buy'?'Buy forex from customer':operation==='sell'?'Sell forex to customer':'Indicative quotation' %>" readonly></label><label class="field">Customer name<input name="customerLabel" class="control" minlength="2" maxlength="120" placeholder="Customer full name" required></label></div>
@@ -34,8 +33,11 @@
 </div>
 <div class="formSection"><div class="formSectionTitle">Currency exchange details</div>
  <div class="row2">
-  <label class="field">Foreign currency<select class="control" data-forex-currency="from" aria-label="Foreign currency"><% operatingCurrencies.forEach(code=>{ %><option value="<%= code %>" <%= firstFrom===code?'selected':'' %>><%= label(code) %></option><% }) %></select></label>
-  <label class="field">Settlement currency<select class="control" data-forex-currency="to" aria-label="Settlement currency"><% operatingCurrencies.forEach(code=>{ %><option value="<%= code %>" <%= firstTo===code?'selected':'' %> <%= firstFrom===code?'disabled':'' %>><%= label(code) %></option><% }) %></select></label>
+  <% [['from','Foreign currency','fromCurrency',firstFrom],['to','Settlement currency','toCurrency',firstTo]].forEach(([leg,title,field,selected])=>{ %>
+  <label class="field"><%= title %><select class="control" data-forex-currency="<%= leg %>" aria-label="<%= title %>" <% if(direct){ %>name="<%= field %>" required<% } %>>
+   <% operatingCurrencies.forEach(code=>{ const account=accounts[code]?.account; %><option value="<%= code %>" <%= selected===code?'selected':'' %> <%= leg==='to'&&firstFrom===code?'disabled':'' %><% if(direct){ %> data-account-id="<%= account?.id||'' %>" data-account-name="<%= account?.name||'' %>" data-account-issue="<%= account?'':accountIssue(code) %>"<% } %>><%= label(code) %></option><% }) %>
+  </select></label>
+  <% }) %>
  </div>
  <div class="row2">
   <label class="field">Foreign amount<input name="amount" class="control" inputmode="decimal" required placeholder="0"></label>
@@ -56,19 +58,12 @@
  <input type="hidden" name="commission" value="0">
 </div>
 <% if(direct){ %>
-<div class="formSection"><div class="formSectionTitle">Money accounts</div>
- <div class="row2">
-  <% [['foreignAccountId',operation==='buy'?'Receive foreign currency into':'Pay foreign currency from','from',firstFrom,accounts],
-      ['settlementAccountId',operation==='buy'?'Pay settlement currency from':'Receive settlement currency into','to',firstTo,settlementAccounts]].forEach(([name,title,leg,currency,choices])=>{
-       const matching=choices.filter(account=>account.currency===currency),defaults=matching.filter(account=>account.selectionKey||account.isDefault);
-       const selected=matching.length===1?matching[0]:defaults.length===1?defaults[0]:null; %>
-   <label class="field"><%= title %><select name="<%= name %>" class="control" data-forex-account="<%= leg %>" required>
-    <option value="">Choose a money account</option>
-    <% choices.forEach(account=>{ %><option value="<%= account._id %>" data-currency="<%= account.currency %>" data-default="<%= Boolean(account.selectionKey||account.isDefault) %>" <%= selected===account?'selected':'' %> <%= account.currency===currency?'':'hidden disabled' %>><%= account.name %> · <%= label(account.currency) %> · <%= kinds[account.kind] %></option><% }) %>
-   </select></label>
-  <% }) %>
- </div>
- <p class="tiny" data-forex-account-status role="status"><%= firstFromAccounts&&firstToAccounts?'':'Choose a pair with both money accounts ready. Cash drawers need an open Cash Day.' %></p>
+<input type="hidden" name="expectedForeignAccountId" value="<%= firstFromAccount?.id||'' %>">
+<input type="hidden" name="expectedSettlementAccountId" value="<%= firstToAccount?.id||'' %>">
+<p class="tiny" data-forex-account-status role="status"><%= !firstFrom||!firstTo?'':firstFromAccount&&firstToAccount?
+ (operation==='buy'?'Receive into '+firstFromAccount.name+' · Pay from '+firstToAccount.name:'Pay from '+firstFromAccount.name+' · Receive into '+firstToAccount.name):
+ accountIssue(firstFromAccount?firstTo:firstFrom) %></p>
+<div class="formSection">
  <label class="field">Receipt or statement reference<input class="control" name="evidenceReference" minlength="5" maxlength="120" required></label>
  <label class="cashCountConfirmation"><input type="checkbox" name="confirmFundsExchanged" value="yes" required><span>I checked the evidence and confirm that both currency movements are complete.</span></label>
 </div>
@@ -87,4 +82,4 @@
 </div></details>
 <div class="summary"><div class="sumRow"><span><%= operation==='sell'?'Customer pays':operation==='buy'?'Customer receives':'Quoted settlement' %></span><b data-forex-total>—</b></div></div>
 <% if(!direct){ %><input type="hidden" name="validMinutes" value="<%= initialValidity %>"><% } %>
-<button type="submit" class="btn btnPrimary" data-forex-save <%= firstRate&&(!direct||firstFromAccounts&&firstToAccounts)?'':'disabled' %>><%= direct?'Record exchange':'Save exchange quote' %></button>
+<button type="submit" class="btn btnPrimary" data-forex-save <%= firstRate&&(!direct||firstFromAccount&&firstToAccount)?'':'disabled' %>><%= direct?'Record exchange':'Save exchange quote' %></button>

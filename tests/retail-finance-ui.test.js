@@ -5,10 +5,11 @@ const id='507f1f77bcf86cd799439011',other='507f191e810c19729de860ea';
 const file=x=>path.join(__dirname,'../src/views/tenant/',x);
 const fmt=(n,c)=>c+' '+String(n);
 const shared={user:{id,role:'Tenant Owner'},csrfToken:'test-csrf'};
+const accountChoices=[{currency:'UGX',accountId:id,name:'UGX cash drawer'},{currency:'SSP',accountId:other,name:'SSP wallet'}];
 test('loan portfolio, borrower and product forms render with CSRF and no second customer entitlement',async()=>{
  const html=await ejs.renderFile(file('loans/index.ejs'),{...shared,data:{
   summary:[{currency:'UGX',principalOutstanding:'250',interestOutstanding:'5',late:0}],
-  loans:[],products:[],funds:[],customers:[],format:fmt,uuid:'uuid-app',borrowerUuid:'uuid-borrower',
+  loans:[],products:[],customers:[],format:fmt,uuid:'uuid-app',borrowerUuid:'uuid-borrower',
   canManage:true,canCreate:true,branch:{_id:id,currency:'UGX'},activeCurrency:'UGX',
   currencyChoices:['UGX','SSP'],formatDate:()=> '2026-11-22'
  }});
@@ -28,22 +29,27 @@ test('loan detail retains the original repayment and lets its owner record the c
  const payment={_id:'507f1f77bcf86cd799439055',createdBy:id,createdAt:new Date('2026-11-22T12:00:00Z'),
   amountMinor:'1000',principalMinor:'900',interestMinor:'100',currency:'UGX',reference:'RECEIPT-REAL'};
  const html=await ejs.renderFile(file('loans/detail.ejs'),{...shared,data:{
-  loan,payments:[payment],customer:{name:'Borrower'},corrections:[],funds:[{_id:id,name:'Bank',branchId:id,currency:'UGX'}],
+  loan,payments:[payment],customer:{name:'Borrower'},corrections:[],accountChoices,
   uuid:'repay-ref',format:fmt,formatDate:()=> '2026-11-22',canReview:false,canRepay:true,canDisburse:false,canCorrect:true
  }});
  assert.match(html,/action="\/tenant\/loans\/507f191e810c19729de860ea\/repay"/);
  assert.match(html,/repayments\/507f1f77bcf86cd799439055\/reverse/);
  assert.match(html,/RECEIPT-REAL/);assert.match(html,/name="_csrf" value="test-csrf"/);
+ assert.match(html,/Receive into UGX cash drawer/);
+ assert.match(html,new RegExp(`name="expectedCurrencyAccountId" value="${id}"`));
+ assert.doesNotMatch(html,/name="accountId"/);
 });
 test('an authorized issuer can directly disburse a saved loan application',async()=>{
  const loan={_id:other,applicationRef:'LN-REQUEST',status:'requested',currency:'UGX',reason:'Working capital',
   branchId:id,principalMinor:'20000',interestMinor:'1000',principalOutstandingMinor:'0',interestOutstandingMinor:'0'};
  const html=await ejs.renderFile(file('loans/detail.ejs'),{...shared,data:{
-  loan,payments:[],corrections:[],funds:[{_id:id,name:'Funding bank',branchId:id,currency:'UGX'}],
+  loan,payments:[],corrections:[],accountChoices,
   format:fmt,formatDate:()=> '2026-11-22',canDisburse:true,canDecline:true
  }});
  assert.match(html,/\/tenant\/loans\/507f191e810c19729de860ea\/disburse/);
  assert.match(html,/Verified disbursement evidence reference/);
+ assert.match(html,/Pay from UGX cash drawer/);
+ assert.doesNotMatch(html,/name="accountId"/);
  assert.doesNotMatch(html,/Independent loan decision|value="approve"/);
 });
 test('airtime sale offers the owner a verified refund correction of their own record',async()=>{
@@ -53,8 +59,9 @@ test('airtime sale offers the owner a verified refund correction of their own re
  const html=await ejs.renderFile(file('airtime/index.ejs'),{...shared,data:{
   summary:[{currency:'UGX',sales:'1000',cost:'600',profit:'400'}],
   records:[sale],corrections:[],inventory:[{network:'MTN',currency:'UGX',costBalanceMinor:'5400'}],
-  products:[],funds:[],canManage:true,canSell:true,canCorrect:true,
-  branch:{_id:id,currency:'UGX'},activeCurrency:'UGX',currencyChoices:['UGX'],format:fmt,
+  products:[{_id:other,branchId:id,status:'active',currency:'SSP',network:'MTN',name:'SSP airtime',priceMinor:'5000'}],
+  accountChoices,canManage:true,canSell:true,canCorrect:true,
+  branch:{_id:id,currency:'UGX'},activeCurrency:'UGX',currencyChoices:['SSP','UGX'],format:fmt,
   saleUuid:'sale-uuid',purchaseUuid:'stock-uuid'
  }});
  assert.match(html,/does not yet send airtime automatically/i);
@@ -64,6 +71,11 @@ test('airtime sale offers the owner a verified refund correction of their own re
  assert.match(html,/name="providerReversed" value="yes"/);
  assert.match(html,/name="fundsReturned" value="yes"/);
  assert.match(html,/value="sale-uuid"/);assert.match(html,/value="stock-uuid"/);
+ assert.match(html,/data-currency-field="productId"/);
+ assert.match(html,/data-currency="SSP"/);
+ assert.match(html,/Pay from UGX cash drawer/);
+ assert.match(html,new RegExp(`name="expectedCurrencyAccountId" value="${id}"`));
+ assert.doesNotMatch(html,/name="accountId"/);
 });
 
 test('real loan and airtime receipts are linked to scoped immutable records and escape branding',async()=>{

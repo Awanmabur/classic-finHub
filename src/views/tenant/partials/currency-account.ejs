@@ -1,0 +1,5 @@
+<% const match=choices.find(choice=>choice.currency===initialCurrency&&(!methodField||choice.method===initialMethod));
+   const status=match?.name?`${label} ${match.name}`:match?.message||'No ready account for this currency.'; %>
+<p class="tiny" role="status" data-currency-account="<%= JSON.stringify(choices) %>" data-currency-field="<%= currencyField %>"
+ data-currency-code="<%= initialCurrency||'' %>" data-currency-method="<%= methodField||'' %>" data-currency-label="<%= label %>"><%= status %></p>
+<input type="hidden" name="expectedCurrencyAccountId" value="<%= match?.accountId||'' %>">

@@ -48,9 +48,10 @@ async function context(conn,tenant,actor,branch,kind,input={},options={}){
    return {references};})();
  }else{
   const forex=require('./forex.service');
+  const funds=require('./fundedOperations.service');
   choices=Promise.all([forex.entryRateChoices(conn,tenant,operatingActor,branch),
-   require('./fundedOperations.service').forexAccounts(conn,tenant,operatingActor,branch)]).then(([rates,forexAccounts])=>({
-   ...rates,forexAccounts,canPropose:forex.canSetRate(actor),
+   funds.forexAccounts(conn,tenant,operatingActor,branch)]).then(([rates,accounts])=>({
+   ...rates,forexCurrencyAccounts:funds.forexCurrencyAccounts(accounts,operatingActor,currency.supported(branch)),canPropose:forex.canSetRate(actor),
    rateDisplay:require('./forexRateUnits.service').display
   }));
  }

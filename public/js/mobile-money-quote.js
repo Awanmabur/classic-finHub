@@ -15,7 +15,9 @@
     const hide=()=>{area.hidden=true;if(commissionRow)commissionRow.hidden=true;if(chargeRow)chargeRow.hidden=true;};
     const market=form.elements.namedItem('network');
     const currency=form.elements.namedItem('currency');
+    const cashCurrency=form.elements.namedItem('cashCurrency');
     const amount=form.elements.namedItem('amount');
+    const floatAmount=form.elements.namedItem('fxProviderAmountMinor');
     let pending=0,abortController=null,delay=null;
     const preview=()=>{
       clearTimeout(delay);
@@ -23,8 +25,14 @@
       const requestId=++pending;
       const currencyCode=currency?.value||'';
       const marketCode=market?.value||'';
-      const number=amount?.value?.trim()||'';
       const scale=currencyCode==='UGX'?0:2;
+      let number=amount?.value?.trim()||'';
+      if(cashCurrency&&cashCurrency.value!==currencyCode&&form.dataset.operation==='cash_in'){
+        const minor=floatAmount?.value||'';
+        if(!/^[0-9]+$/.test(minor)){hide();return;}
+        const digits=minor.padStart(scale+1,'0');
+        number=scale?digits.slice(0,-scale)+'.'+digits.slice(-scale):digits;
+      }
       const valid=scale===0?/^(?:0|[1-9]\d{0,10})$/:/^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/;
       if(!marketCode||!currencyCode||!valid.test(number)||!Number(number)){
         hide();
@@ -64,7 +72,8 @@
         }
       },220);
     };
-    for(const control of [market,currency,amount])for(const eventName of ['input','change'])control?.addEventListener(eventName,preview);
+    for(const control of [market,currency,cashCurrency,amount])for(const eventName of ['input','change'])control?.addEventListener(eventName,preview);
+    form.addEventListener('classicfin:mobile-fx-quote',preview);
     const observer=new MutationObserver(preview);
     observer.observe(form,{attributes:true,attributeFilter:['data-operation']});
     preview();

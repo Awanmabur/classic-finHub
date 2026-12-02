@@ -42,14 +42,16 @@ module.exports=function operationWorkspaceRoutes({renderTenant,moduleKey}){
      data.rateDisplay=require('../services/forexRateUnits.service').display;
      if(data.canQuote&&req.operationBranch){
       const actor=require('../services/branchView.service').withoutReadView(req.user);
-      data.forexAccounts=await require('../services/fundedOperations.service').forexAccounts(req.tenantDb,req.tenant,actor,req.operationBranch);
+      const funds=require('../services/fundedOperations.service');
+      const accounts=await funds.forexAccounts(req.tenantDb,req.tenant,actor,req.operationBranch);
+      data.forexCurrencyAccounts=funds.forexCurrencyAccounts(accounts,actor,require('../services/branchCurrency.service').supported(req.operationBranch));
      }
     }
     data.canFx=require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'forex')&&
      require('../services/moduleAccess.service').hasPermission(req.user,'forex.quotes.create');
     Object.assign(data,{workspaceTitle:title,workspaceOperation:operation,
      originModule:'forex',originRecordId:''});
-    renderTenant(req,res,`${definition.path}/index`,title,moduleKey==='forex'?'Record the completed exchange against your selected money accounts.':'Record instructions and review their status.',data);
+    renderTenant(req,res,`${definition.path}/index`,title,moduleKey==='forex'?'Choose the currencies and record the completed exchange.':'Record instructions and review their status.',data);
    }catch(error){next(error);}
   });
  }
@@ -90,7 +92,7 @@ module.exports=function operationWorkspaceRoutes({renderTenant,moduleKey}){
   router.get('/rates',async(req,res,next)=>{
    try{const data=await workspace.formContext(req.tenantDb,req.tenant,req.user,moduleKey,req.operationBranch,req.query);
     data.rateDisplay=require('../services/forexRateUnits.service').display;
-    data.rates=await require('../services/forex.service').listRates(req.tenantDb,req.tenant,req.user,{status:'active'});
+    data.rates=await require('../services/forex.service').rateBoard(req.tenantDb,req.tenant,req.user);
     data.financeOverview=await require('../services/financeOverview.service').moduleOverview(
      req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey,viewBranchId:req.viewBranchId,viewBranch:req.viewBranch});
     Object.assign(data,{workspaceTitle:'Active rate board',workspaceOperation:'rates'});

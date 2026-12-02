@@ -19,7 +19,7 @@ module.exports=function routes({renderTenant}){
    const selected=branchList.find(b=>String(b._id)===selectedId);
    const [formChoices,rates,records,rateQueue,retiredRates]=await Promise.all([
     selected?fx.entryRateChoices(req.tenantDb,req.tenant,require('../services/branchView.service').withoutReadView(req.user),selected):{rates:[],expiredPairs:[]},
-    fx.listRates(req.tenantDb,req.tenant,req.user,{status:'active'}),
+    fx.rateBoard(req.tenantDb,req.tenant,req.user),
     fx.listQuotes(req.tenantDb,req.tenant,req.user),
     fx.reviewer(req.user)&&hasPermission(req.user,'forex.rate_review')?fx.rateReviewQueue(req.tenantDb,req.tenant,req.user):[],
     selected&&req.query.rates==='retired'?fx.listRates(req.tenantDb,req.tenant,require('../services/branchView.service').withoutReadView(req.user),{status:'retired',branchId:selectedId}):[]]);

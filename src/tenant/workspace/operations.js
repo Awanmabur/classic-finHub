@@ -3,10 +3,13 @@
 // check the current operator, ledger integrity, liquidity and independent review.
 const core=require('../models');
 const {models:fundModels}=require('../treasury/models');
+const {canUsePaymentWallet}=require('../treasury/service');
 const {hasModuleForUser,hasPermission}=require('../services/moduleAccess.service');
 const {permissionsFor,requiresTenantMfa}=require('../../config/roles');
 const branchView=require('../services/branchView.service');
 const branchCurrency=require('../services/branchCurrency.service');
+const {forexAccountKinds,selectCurrencyAccount}=require('../services/currencyFundsSelection.service');
+const {activeRateBoard}=require('../services/forexRateUnits.service');
 const SPECS=Object.freeze({
  mobile_money:{label:'Mobile Money',path:'/tenant/mobile-money',create:'mobile_money.cash_in',review:'mobile_money.review'},
  money_transfer:{label:'Money Transfer',path:'/tenant/money-transfer',create:'money_transfer.create',review:'money_transfer.review'},
@@ -33,12 +36,11 @@ function defaultIssues(accounts,people,tenant){
  return issues.size;
 }
 function settlement(account){return ['cash','bank','wallet'].includes(account.kind);}
-function fundedPath(module,accounts,rates,branch,customerAccounts=[]){
+function fundedPath(module,accounts,branch,customerAccounts=[]){
  const ready=accounts.filter(usable),payments=ready.filter(settlement);
  if(module==='mobile_money')return ready.some(wallet=>wallet.kind==='wallet'&&wallet.currency===branch.currency&&payments.some(payment=>payment.kind!=='wallet'&&payment.currency===wallet.currency));
  if(module==='money_transfer')return ready.some(clearing=>clearing.kind==='transfer_clearing'&&!clearing.operatorId&&clearing.currency===branch.currency&&payments.some(payment=>payment.currency===clearing.currency)&&ready.some(cash=>cash.kind==='cash'&&cash.currency===clearing.currency));
  if(module==='banking')return payments.some(payment=>payment.currency===branch.currency&&customerAccounts.some(account=>key(account.branchId)===key(branch._id)&&account.currency===payment.currency));
- if(module==='forex')return rates.some(rate=>rate.toCurrency===branch.currency&&ready.some(stock=>stock.kind==='forex_stock'&&stock.currency===rate.fromCurrency)&&payments.some(payment=>payment.currency===rate.toCurrency));
  return payments.some(payment=>payment.currency===branch.currency);
 }
 function build({tenant,actor,allBranches,people,accounts=[],shifts=[],rates=[],customerAccounts=[],queueCounts={},queueLinks={},devices=[],now=new Date()}){
@@ -76,19 +78,35 @@ function build({tenant,actor,allBranches,people,accounts=[],shifts=[],rates=[],c
    const accountAccess=person=>hasModuleForUser(tenant,staffActor(person),'accounts')&&hasPermission(staffActor(person),'accounts.view');
    const reviewers=people.filter(person=>permitted(person)&&(person.role==='Tenant Owner'||key(person.branchId)===key(branch._id))&&hasModuleForUser(tenant,staffActor(person),module)&&hasPermission(staffActor(person),spec.review)&&hasPermission(staffActor(person),'treasury.review')&&(module!=='banking'||accountAccess(person)));
    const independent=branchPeople.filter(person=>reviewers.some(reviewer=>key(reviewer._id)!==key(person._id)));
-   const branchAccounts=fundRows.filter(account=>key(account.branchId)===key(branch._id));
-   const branchRates=rates.filter(rate=>key(rate.branchId)===key(branch._id)&&rate.status==='active'&&new Date(rate.expiresAt)>now);
+   const isForex=module==='forex';
+   const branchAccounts=(isForex?accounts:fundRows).filter(account=>key(account.branchId)===key(branch._id));
+   const branchRates=isForex?activeRateBoard(rates.filter(rate=>key(rate.branchId)===key(branch._id)&&['buy','sell'].includes(rate.side)&&rate.reviewedBy),now):[];
    for(const currency of branchCurrency.supported(branch)){
     const currencyBranch={...branch,currency},currencyRates=branchRates.filter(rate=>rate.toCurrency===currency&&branchCurrency.supports(branch,rate.fromCurrency));
-    const eligibleAccounts=module==='forex'?branchAccounts.filter(account=>account.currency===currency||account.kind==='forex_stock'&&currencyRates.some(rate=>rate.fromCurrency===account.currency)):branchAccounts.filter(account=>account.currency===currency);
-    const funded=independent.filter(person=>(module!=='banking'||accountAccess(person))&&reviewers.some(reviewer=>key(reviewer._id)!==key(person._id)&&fundedPath(module,eligibleAccounts.filter(account=>eligible(account,person,tenant)&&(account.moduleKey==='shared'||hasModuleForUser(tenant,staffActor(reviewer),account.moduleKey))&&(account.kind!=='cash'||(key(account.operatorId)===key(person._id)&&shifts.some(shift=>key(shift.operatorId)===key(person._id)&&key(shift.branchId)===key(branch._id)&&shift.currency===account.currency&&shift.status==='open'&&shift.openingVerifiedAt&&key(shift.treasuryAccountId)===key(account._id))))),currencyRates,currencyBranch,customerAccounts)));
-    const applicable=eligibleAccounts.filter(account=>module==='mobile_money'?['wallet','cash','bank'].includes(account.kind):module==='money_transfer'?['cash','bank','wallet','transfer_clearing'].includes(account.kind):module==='forex'?['forex_stock','cash','bank','wallet'].includes(account.kind):settlement(account));
-    const ambiguities=defaultIssues(applicable,branchPeople,tenant),problems=[];
+    const eligibleAccounts=branchAccounts.filter(account=>account.currency===currency||(isForex&&currencyRates.some(rate=>rate.fromCurrency===account.currency)));
+    const openCash=(account,person)=>key(account.operatorId)===key(person._id)&&shifts.some(shift=>
+     key(shift.operatorId)===key(person._id)&&key(shift.branchId)===key(branch._id)&&shift.currency===account.currency&&
+     shift.status==='open'&&shift.openingVerifiedAt&&(key(shift.treasuryAccountId)===key(account._id)||(isForex&&!shift.treasuryAccountId)));
+    const operatorAccounts=person=>eligibleAccounts.filter(account=>
+     (eligible(account,person,tenant)||(isForex&&canUsePaymentWallet(account,'forex')&&(!account.operatorId||key(account.operatorId)===key(person._id))))&&
+     (account.kind!=='cash'||openCash(account,person)));
+    const funded=isForex?branchPeople.filter(person=>{
+     const personActor=staffActor(person);
+     if(!hasPermission(personActor,'treasury.view')||!hasPermission(personActor,'treasury.observe'))return false;
+     const ready=operatorAccounts(person).filter(account=>usable(account)&&(['shared','forex'].includes(account.moduleKey)||canUsePaymentWallet(account,'forex')));
+     const selected=code=>selectCurrencyAccount(ready,{currency:code,actorId:person._id,kinds:forexAccountKinds}).account;
+     return Boolean(selected(currency)&&currencyRates.some(rate=>selected(rate.fromCurrency)));
+    }):independent.filter(person=>(module!=='banking'||accountAccess(person))&&reviewers.some(reviewer=>key(reviewer._id)!==key(person._id)&&
+     fundedPath(module,operatorAccounts(person).filter(account=>account.moduleKey==='shared'||hasModuleForUser(tenant,staffActor(reviewer),account.moduleKey)),currencyBranch,customerAccounts)));
+    const applicable=eligibleAccounts.filter(account=>module==='mobile_money'?['wallet','cash','bank'].includes(account.kind):module==='money_transfer'?['cash','bank','wallet','transfer_clearing'].includes(account.kind):settlement(account));
+    const ambiguities=isForex?0:defaultIssues(applicable,branchPeople,tenant),problems=[];
     if(!branchPeople.length)problems.push('Assign an active operator with this module and create permission.');
-    else if(independent.length<branchPeople.length)problems.push(`${branchPeople.length-independent.length} operator(s) need a different authorized reviewer.`);
-    if(module==='forex'&&!currencyRates.length)problems.push(`Approve an unexpired indicative rate settling in ${currency} for a stocked currency pair.`);
+    else if(!isForex&&independent.length<branchPeople.length)problems.push(`${branchPeople.length-independent.length} operator(s) need a different authorized reviewer.`);
+    if(isForex&&!currencyRates.length)problems.push(`Set a live exchange rate for ${currency} and another branch currency.`);
     if(module==='banking'&&!customerAccounts.some(account=>key(account.branchId)===key(branch._id)&&account.currency===currency))problems.push(`Create an active ${currency} internal customer account with a liability ledger mapping. Operator and reviewer both need Customer Accounts access.`);
-    if(branchPeople.length&&funded.length<branchPeople.length)problems.push(`${branchPeople.length-funded.length} operator(s) lack a reviewed ${currency} funds path${module==='money_transfer'?' for collection and cash payout with a shared transfer payable':''}. Cash requires their own verified ${currency} shift; reviewers need the underlying account modules.`);
+    if(branchPeople.length&&funded.length<branchPeople.length)problems.push(isForex?
+     `${branchPeople.length-funded.length} operator(s) need ready accounts in ${currency} and a currency they can exchange. Open Cash Day for their drawers and set a default when several accounts match.`:
+     `${branchPeople.length-funded.length} operator(s) lack a reviewed ${currency} funds path${module==='money_transfer'?' for collection and cash payout with a shared transfer payable':''}. Cash requires their own verified ${currency} shift; reviewers need the underlying account modules.`);
     const state=problems.length?'blocked':ambiguities?'attention':'ready';
     if(ambiguities)problems.push(`${ambiguities} account group(s) need a default or an explicit account choice.`);
     moduleRows.push({key:module,branchId:key(branch._id),currency,label:spec.label,branch:branch.name,path:spec.path+'?currency='+currency,operators:branchPeople.length,preparedOperators:funded.length,reviewers:reviewers.length,state,problems});
@@ -137,14 +155,16 @@ async function snapshot(conn,tenant,actor){
  const allBranches=await core.branchModel(conn).find({status:'active'}).select('_id name code currency currencies').sort({_id:1}).lean();
  const scope=branchView.canViewBranches(actor)?branchView.readScope(actor):{branchId:actor.branchId};
  if(scope.branchId&&!allBranches.some(branch=>key(branch._id)===key(scope.branchId)))throw Object.assign(new Error('The selected viewing branch is inactive or unavailable.'),{status:403});
- const fundFilter={tenantId:tenant._id,...scope,status:{$ne:'archived'},moduleKey:{$in:['shared',...modules]}};
+ const accountModules=new Set(['shared',...modules]);
+ if(modules.includes('forex'))accountModules.add('mobile_money');
+ const fundFilter={tenantId:tenant._id,...scope,status:{$ne:'archived'},moduleKey:{$in:[...accountModules]}};
  const {account,observation,adjustment}=fundModels(conn),canFunds=modules.length&&hasPermission(actor,'treasury.view');
  const directory=require('../customerAccounts/models');
  const [people,accounts,shifts,rates,customerAccounts]=await Promise.all([
   core.tenantUserModel(conn).find({status:'active'}).select('_id role branchId allowedModules mfaEnabledAt').lean(),
   canFunds?account.find(fundFilter).select('_id branchId kind moduleKey network currency operatorId selectionKey status openingBalanceMinor openingApprovedAt reconciliationState lastObservationStale').lean():[],
   canFunds?core.cashSessionModel(conn).find({...scope,status:{$in:['pending_open','open','submitted','disputed']}}).select('branchId operatorId currency status openingVerifiedAt treasuryAccountId').lean():[],
-  modules.includes('forex')?core.forexRateModel(conn).find({...scope,status:'active',expiresAt:{$gt:new Date()}}).select('branchId status fromCurrency toCurrency expiresAt').lean():[],
+  modules.includes('forex')?core.forexRateModel(conn).find({...scope,status:'active',side:{$in:['buy','sell']},reviewedBy:{$ne:null},expiresAt:{$gt:new Date()}}).select('branchId status side fromCurrency toCurrency rateDecimal expiresAt reviewedBy').lean():[],
   modules.includes('banking')&&hasModuleForUser(tenant,actor,'accounts')?directory.accountModel(conn).aggregate([
    {$match:{...scope,status:'active'}},
    {$lookup:{from:directory.customerModel(conn).collection.name,localField:'customerId',foreignField:'_id',as:'customer'}},{$unwind:'$customer'},
@@ -154,7 +174,7 @@ async function snapshot(conn,tenant,actor){
    {$project:{branchId:1,currency:1}}
   ]):[]
  ]);
- const accountIds=accounts.map(row=>row._id),fundScope={tenantId:tenant._id,...scope,accountId:{$in:accountIds},status:'pending_review'};
+ const accountIds=accounts.filter(row=>row.moduleKey==='shared'||hasModuleForUser(tenant,actor,row.moduleKey)).map(row=>row._id),fundScope={tenantId:tenant._id,...scope,accountId:{$in:accountIds},status:'pending_review'};
  const queueCounts={},queueLinks={};
  const jobs=[];
  const count=(name,query)=>jobs.push(Promise.resolve(query).then(value=>{queueCounts[name]=value;}));

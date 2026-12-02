@@ -75,15 +75,28 @@ test('payout form uses one protected MVC stage and cannot pay before a matched r
  assert.match(html,/name="phase" value="check"/);assert.match(html,/name="_csrf" value="csrf"/);assert.match(html,/<button class="btn" type="submit" disabled>Record payout/);assert.doesNotMatch(html,/name="branchId"/);
 });
 
-test('verified payout shows the exact blocked currency pair and disables the unavailable drawer',async()=>{
+test('verified payout shows the exact blocked currency pair and disables the unavailable currency',async()=>{
  const file=path.resolve(__dirname,'../src/views/tenant/funded/payout.ejs');
  const html=await ejs.renderFile(file,{csrfToken:'csrf',data:{verification:{expiresAt:new Date(Date.now()+60000)},
   verificationToken:'test-token',idempotencyKey:crypto.randomUUID(),payoutAccounts:[],
   rateIssues:['The Buy rate for UGX → SSP has expired. Ask the owner to renew it before continuing.']}});
  assert.match(html,/Buy rate for UGX → SSP has expired/);
- assert.match(html,/name="payoutAccountId" data-payout-account disabled/);
+ assert.match(html,/name="payoutCurrency" data-payout-currency disabled/);
  assert.match(html,/data-payout-submit disabled>Record payout/);
  assert.doesNotMatch(html,/name="confirmPayoutCompleted"/);
+});
+
+test('verified payout selects a currency and displays the account selected for it',async()=>{
+ const file=path.resolve(__dirname,'../src/views/tenant/funded/payout.ejs');
+ const html=await ejs.renderFile(file,{csrfToken:'csrf',data:{verification:{expiresAt:new Date(Date.now()+60000)},
+  verificationToken:'test-token',idempotencyKey:crypto.randomUUID(),payoutAccounts:[{
+   currency:'SSP',name:'South Sudanese pound drawer',payoutAmount:'SSP 1,000.00',payoutSelection:'locked-account'
+  }]}});
+ assert.match(html,/name="payoutCurrency" data-payout-currency required/);
+ assert.match(html,/name="payoutSelection" value="locked-account"/);
+ assert.match(html,/data-payout-account-label>South Sudanese pound drawer/);
+ assert.match(html,/data-payout-amount>SSP 1,000.00/);
+ assert.doesNotMatch(html,/name="payoutAccountId"/);
 });
 
 test('sender-phone PIN lookup is versioned and cannot be downgraded to receiver verification',()=>{

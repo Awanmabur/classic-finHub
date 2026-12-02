@@ -13,7 +13,7 @@ test('newly mounted Mobile Money popup receives MTN rates without refreshing or 
   addEventListener(name,fn){if(!this.handlers.has(name))this.handlers.set(name,[]);this.handlers.get(name).push(fn);},
   fire(name){for(const fn of this.handlers.get(name)||[])fn();}
  });
- const fields={network:field('MTN'),currency:field('UGX'),amount:field('500000')};
+ const fields={network:field('MTN'),currency:field('UGX'),cashCurrency:field('UGX'),amount:field('500000'),fxProviderAmountMinor:field('')};
  const elements={
   commission:{textContent:'Enter an amount to check'},
   customerFee:{textContent:'Enter an amount to check'},
@@ -30,7 +30,8 @@ test('newly mounted Mobile Money popup receives MTN rates without refreshing or 
   dataset:{operation:'cash_in'},
   matches:selector=>selector==='[data-mobile-money-form]',
   querySelector:selector=>selector==='[data-mobile-provider-quote]'?summary:null,
-  elements:{namedItem:name=>fields[name]||null}
+  elements:{namedItem:name=>fields[name]||null},
+  addEventListener(name,fn){events.set(name,fn);}
  };
  const win={},document={querySelectorAll:()=>[]};
  const fetch=async url=>{
@@ -64,6 +65,14 @@ test('newly mounted Mobile Money popup receives MTN rates without refreshing or 
  assert.equal(requests.at(-1).searchParams.get('operation'),'cash_out');
  assert.equal(elements.customerFee.textContent,'UGX 1,925 · published reference only');
  assert.equal(elements.commission.textContent,'UGX 600 · published reference only');
+ form.dataset.operation='cash_in';fields.cashCurrency.value='SSP';fields.amount.value='200.00';
+ const priorRequests=requests.length;
+ fields.cashCurrency.fire('change');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(requests.length,priorRequests,'cross-currency deposits require the provider amount before estimating tariffs');
+ fields.fxProviderAmountMinor.value='120000';events.get('classicfin:mobile-fx-quote')();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(requests.at(-1).searchParams.get('amount'),'120000');
 });
 test('the transaction launcher invokes the shared rate calculator on every newly inserted form',()=>{
  const dashboard=source('public/js/dashboard.js');

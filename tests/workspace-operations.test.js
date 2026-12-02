@@ -58,3 +58,17 @@ test('every enabled branch currency has its own setup result and an unrelated sh
  report=operations.build(input);assert.equal(report.modules.find(row=>row.currency==='USD').preparedOperators,0,'UGX shift cannot verify USD cash');
  input.shifts.push({...input.shifts[0],currency:'USD',treasuryAccountId:usd.find(row=>row.kind==='cash')._id});report=operations.build(input);assert.equal(report.state,'ready');assert.equal(report.cash.verified,2);assert.equal(report.cash.eligible,2);
 });
+test('one Forex rate and shared ready currency accounts are sufficient for both directions',()=>{
+ const input=fixture();
+ input.tenant.enabledModules=input.tenant.subscription.modules=['forex'];
+ input.people=input.people.slice(0,1);
+ input.allBranches[0].currencies=['UGX','USD'];
+ const bank=input.accounts[2];
+ input.accounts=[bank,{...bank,_id:id(23),kind:'wallet',moduleKey:'mobile_money',currency:'USD'}];
+ const rate={branchId:id(10),side:'buy',fromCurrency:'USD',toCurrency:'UGX',rateDecimal:'3700',status:'active',reviewedBy:id(1),expiresAt:new Date(Date.now()+60000)};
+ const rows=operations.build({...input,rates:[rate]}).modules;
+ assert.equal(rows.length,2);
+ assert(rows.every(row=>row.key==='forex'&&row.state==='ready'&&row.preparedOperators===1));
+ const expired=operations.build({...input,rates:[{...rate,expiresAt:new Date(Date.now()-1000)}]}).modules;
+ assert(expired.every(row=>row.state==='blocked'&&row.problems.some(problem=>problem.includes('Set a live exchange rate'))));
+});

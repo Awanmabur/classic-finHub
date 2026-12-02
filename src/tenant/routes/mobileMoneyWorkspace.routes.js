@@ -10,61 +10,14 @@ const reportTimeZone=require('../services/reportTimeZone.service');
 module.exports=function routes({renderTenant}){
  const router=require('express').Router();
  router.use(requireModule('mobile_money'),requirePermission('mobile_money.view'));
- // Reuse the existing Mobile Money Deposit/Withdrawal screens for FX.
- // Read-only quotes here do not post funds or execute a provider payment.
- async function inlineFx(req,operation,funds){
-  if(!req.operationBranch||!hasPermission(req.user,'treasury.view'))return null;
-  const eligible=row=>row.state==='active'&&row.reconciliation==='matched'&&row.expectedMinor!=null;
-  const wallets=(funds?.wallets||[]).filter(eligible);
-  const drawers=(funds?.paymentAccounts||[]).filter(row=>row.kind==='cash'&&eligible(row));
-  const selected=req.query.fx==='1';
-  const direction=operation==='cash_out'?'withdraw_provider_receive_cash':'deposit_cash_send_provider';
-  let result=null,error=null;
-  if(selected&&(req.query.walletAccountId||req.query.cashAccountId||req.query.providerAmount)){
-   try{
-    result=await require('../services/momoFxPreview.service').preview(req.tenantDb,req.tenant,req.user,
-     req.operationBranch,{...req.query,operation:direction});
-   }catch(e){error=e.status>=400&&e.status<500?e.message:'Unable to calculate a safe exchange quote';}
-  }
-  const postingEnabled=process.env.CLASSICFIN_MOMO_FX_POSTING_ENABLED==='true';
-  const permission=operation==='cash_out'?'mobile_money.cash_out':'mobile_money.cash_in';
-  const blockers=[];
-  if(!postingEnabled)blockers.push('Financial posting is disabled.');
-  if(result&&postingEnabled){
-   const blocked=await require('../schemas/MomoFxSettlement').grants(req.tenantDb).exists({
-    tenantId:req.tenant._id,branchId:req.operationBranch._id,
-    walletAccountId:result.walletAccountId,cashAccountId:result.cashAccountId,
-    providerNetwork:result.network,permittedCurrencyPair:result.providerCurrency+'/'+result.cashCurrency,
-    status:{$in:['suspended','revoked']}
-   });
-   if(blocked)blockers.push('This account pair is on hold. Ask the owner to resolve the hold.');
-  }
-
-  if(!hasPermission(req.user,permission))blockers.push('You cannot perform this Mobile Money operation.');
-  if(!hasPermission(req.user,'treasury.observe'))blockers.push('You need Treasury operation permission.');
-  // The final ledger still rechecks atomically; quote UI must not invite a
-  // cashier to hand over funds when the latest visible book is insufficient.
-  if(result){
-   const drawer=drawers.find(d=>d.id===result.cashAccountId);
-   if(!drawer?.postingReady)blockers.push(drawer?.postingReason||'This cash drawer must be assigned to your login and have an independently verified open cash shift.');
-   const debit=result.operation==='withdraw_provider_receive_cash'?
-    drawers.find(d=>d.id===result.cashAccountId):
-    wallets.find(w=>w.id===result.walletAccountId);
-   const debitAmount=result.operation==='withdraw_provider_receive_cash'?
-    result.cashAmountMinor:result.providerAmountMinor;
-   if(!debit||debit.expectedMinor==null||BigInt(String(debit.expectedMinor))<BigInt(debitAmount))
-    blockers.push('Insufficient available '+(result.operation==='withdraw_provider_receive_cash'?result.cashCurrency+' physical cash':result.providerCurrency+' provider float')+' for this quote.');
-  }
-  const canExecute=Boolean(result&&blockers.length===0);
-  const history=selected?await require('../schemas/MomoFxSettlement').records(req.tenantDb).find({
-   tenantId:req.tenant._id,branchId:req.operationBranch._id,
-   ...(['Tenant Owner','Branch Manager','Reconciliation Officer','Auditor'].includes(req.user.role)?{}:{actorId:req.user.id})
-  }).sort({createdAt:-1}).limit(5).lean():[];
-  return {selected,operation:direction,wallets,drawers,result,error,canExecute,blockers,
-   quoteRate:result?require('../services/forexRateUnits.service').display(result.rateDecimal,result.providerCurrency):null,
-   idempotencyKey:randomUUID(),history,input:req.query,
-   formatMoneyMinor:require('../services/mobileMoney.service').formatMoneyMinor,
-   selectedBranchId:String(req.operationBranch._id)};
+ function exchangeRateSetup(req,funds){
+  if(!req.operationBranch||req.user.role!=='Tenant Owner'||!hasPermission(req.user,'treasury.manage'))return null;
+  const ready=row=>row.state==='active'&&row.reconciliation==='matched'&&row.expectedMinor!=null;
+  const currencies=rows=>[...new Set(rows.filter(ready).map(row=>row.currency))];
+  const providerCurrencies=currencies(funds?.wallets||[]);
+  const cashCurrencies=currencies((funds?.paymentAccounts||[]).filter(row=>row.kind==='cash'));
+  if(!providerCurrencies.some(provider=>cashCurrencies.some(cash=>cash!==provider)))return null;
+  return {open:req.query.fx==='1',providerCurrencies,cashCurrencies};
  }
  async function render(req,res,next,{view,title,subtitle,operation,report=false}){
   try{
@@ -86,7 +39,7 @@ module.exports=function routes({renderTenant}){
     await require('../pricing/commissionPayoutService').summary(req.tenantDb,req.tenant,req.user):[];
    const branchCurrency=require('../services/branchCurrency.service');
    const selectedMarket=market.preferred(realWallets);
-   const fxState=view==='entry'&&operation?await inlineFx(req,operation,funds):null;
+   const rateSetup=view==='entry'&&operation?exchangeRateSetup(req,funds):null;
    // Mobile Money currency follows the configured network, not the branch's
    // unrelated default (Sherikat's branch default is USD, MTN UG uses UGX).
    const mobileCurrency=req.operationBranch&&selectedMarket?
@@ -103,7 +56,7 @@ module.exports=function routes({renderTenant}){
     entryCurrencies:req.operationBranch?branchCurrency.options(req.operationBranch):[],
     branches:branches.filter(branch=>branch.status==='active'&&(req.user.role==='Tenant Owner'||String(branch._id)===String(req.user.branchId))),
     selectedBranchId:req.operationBranch?String(req.operationBranch._id):null,
-    funds,fxState,
+    funds,rateSetup,
     canRecord:operation?hasPermission(req.user,`mobile_money.${operation}`):hasPermission(req.user,'mobile_money.cash_in')||hasPermission(req.user,'mobile_money.cash_out'),
     recordPath:hasPermission(req.user,'mobile_money.cash_in')?'/tenant/mobile-money/cash-in':'/tenant/mobile-money/cash-out'});
   }catch(error){next(error);}
@@ -134,11 +87,6 @@ module.exports=function routes({renderTenant}){
     res.redirect(303,'/tenant/mobile-money/'+(req.body.operation==='withdraw_provider_receive_cash'?'cash-out':'cash-in')+'?fx=1');
    }catch(e){next(e);}
   });
- // Compatibility redirect: no separate paperwork page is exposed.
- router.get('/fx/authorizations',(req,res)=>res.redirect(303,'/tenant/mobile-money/cash-out?fx=1'));
- router.post('/fx/authorizations',(req,res)=>res.status(410).send('Use the existing Mobile Money rate controls.'));
- router.post('/fx/authorizations/:id/decide',(req,res)=>res.status(410).send('This document workflow has been retired.'));
- router.post('/fx/authorizations/:id/suspend',(req,res)=>res.status(410).send('Use the Treasury account hold controls.'));
  router.get('/fx/history',async(req,res,next)=>{
   try{
    if(!req.operationBranch||!hasPermission(req.user,'treasury.view'))
@@ -159,16 +107,6 @@ module.exports=function routes({renderTenant}){
      'Immutable completed cross-currency operations; each pair of native-currency journals belongs to one customer operation.',
      {records,summary,formatMoneyMinor:require('../services/mobileMoney.service').formatMoneyMinor});
   }catch(e){next(e);}
- });
- // Preserve old links while keeping currency exchange in the existing cashier screen.
- router.get('/fx',(req,res)=>{
-  const operation=req.query.operation==='deposit_cash_send_provider'?'cash-in':'cash-out';
-  const q=new URLSearchParams({fx:'1'});
-  for(const key of ['walletAccountId','cashAccountId','providerAmount']){
-   const value=req.query[key];
-   if(typeof value==='string'&&value.length<=120)q.set(key,value);
-  }
-  res.redirect(303,'/tenant/mobile-money/'+operation+'?'+q.toString());
  });
  router.get('/fx/preview',async(req,res,next)=>{
   try{

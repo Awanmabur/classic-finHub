@@ -10,6 +10,8 @@ const {hasModuleForUser,hasPermission}=require('../services/moduleAccess.service
 const {resolveTransactionBranch}=require('../services/transactionBranch.service');
 const branchView=require('../services/branchView.service');
 const treasury=require('../treasury/service');
+const {currencyLabel}=require('../../config/currencies');
+const {selectCurrencyAccount,withOpenCashDrawers}=require('../services/currencyFundsSelection.service');
 const crypto=require('node:crypto');
 const OID=/^[a-f0-9]{24}$/i;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -58,9 +60,40 @@ async function operatingBranch(conn,actor,input={},session=null){
  }
  return branch;
 }
-async function funds(conn,authorization,accountId,branchId,currency,session){
- const a=await treasury.loadAccount(conn,authorization,accountId,{session,fence:true});
- if(String(a.branchId)!==String(branchId)||a.currency!==currency||!['cash','bank','wallet'].includes(a.kind))
+const fundKinds=['cash','wallet','bank'];
+function fundInput(input,label){
+ const requested=input.accountId?oid(input.accountId,label):null;
+ const expected=input.expectedCurrencyAccountId?oid(input.expectedCurrencyAccountId,label):null;
+ if(requested&&expected&&!requested.equals(expected))throw fail('The funds account changed. Reload before recording.',409);
+ return {requested,expected,confirmed:Object.hasOwn(input,'expectedCurrencyAccountId')};
+}
+function replayAccount(selection,record){
+ return selection.requested||selection.expected||(selection.confirmed?null:record.accountId);
+}
+async function fundsChoices(conn,tenant,actor,moduleKey,branchId,currencies,session=null){
+ if(!currencies.length)return [];
+ const options={session,currency:currencies.length===1?currencies[0]:null};
+ const candidates=await require('../services/fundedOperations.service').availableAccounts(conn,tenant,actor,branchId,moduleKey,options);
+ const ready=await withOpenCashDrawers(conn,actor,branchId,candidates,session);
+ return currencies.map(currency=>{
+  const {status,account}=selectCurrencyAccount(ready,{currency,actorId:actor.id,kinds:fundKinds});
+  const label=currencyLabel(currency);
+  const message=status==='ambiguous'?`Set a default ${label} account in Money accounts.`:
+   `No ready ${label} account. Check Money accounts or open Cash Day for that currency.`;
+  return {currency,accountId:account?String(account._id):'',name:account?.name||'',message};
+ });
+}
+async function funds(conn,authorization,moduleKey,selection,branchId,currency,session){
+ let accountId=selection.requested;
+ if(!accountId){
+  const [choice]=await fundsChoices(conn,authorization.tenant,authorization.actor,moduleKey,branchId,[currency],session);
+  if(!choice.accountId)throw fail(choice.message,409);
+  if(selection.confirmed&&String(selection.expected||'')!==choice.accountId)
+   throw fail('The funds account changed. Reload before recording.',409);
+  accountId=choice.accountId;
+ }
+ const a=await treasury.loadAccount(conn,authorization,accountId,{session,fence:true,paymentSource:moduleKey});
+ if(String(a.branchId)!==String(branchId)||a.currency!==currency||!fundKinds.includes(a.kind))
   throw fail('Select a real cash, bank or provider wallet in the correct branch and currency',409);
  if(a.status!=='active'||!a.openingApprovedAt||a.openingBalanceMinor===null||a.reconciliationState!=='matched')
   throw fail('The selected funding account requires an approved, matched opening balance',409);
@@ -74,4 +107,4 @@ async function transact(conn,fn){
  try{let value;await session.withTransaction(async()=>{value=await fn(session);},{readConcern:{level:'snapshot'}});return value;}
  finally{await session.endSession();}
 }
-module.exports={fail,oid,clean,uuid,amount,d,hash,access,scope,productScope,operatingBranch,funds,audit,transact};
+module.exports={fail,oid,clean,uuid,amount,d,hash,access,scope,productScope,operatingBranch,fundInput,replayAccount,fundsChoices,funds,audit,transact};

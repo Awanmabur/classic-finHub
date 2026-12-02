@@ -38,6 +38,15 @@ async function find(conn,{branchId,fromCurrency,toCurrency,side,now=new Date(),m
  return preferred(direct,reverse);
 }
 
+// A remittance conversion uses the business's Buy convention when available.
+// When only a Sell price is available, it can still convert at that approved quote.
+async function findConversion(conn,{now=new Date(),...direction}){
+ const buy=await find(conn,{...direction,now,side:'buy'});
+ if(buy.status==='active')return buy;
+ const sell=await find(conn,{...direction,now,side:'sell'});
+ return preferred(buy,sell);
+}
+
 function isIssue(error){
  return /^FX_RATE_(?:MISSING|EXPIRED|EXPIRING|CHANGED)$/.test(error?.code||'');
 }
@@ -61,4 +70,4 @@ function problem(status,{fromCurrency,toCurrency,side,minRemainingMs=0,canSetRat
  return Object.assign(new Error(messages[state]),{status:409,code:'FX_RATE_'+state.toUpperCase()});
 }
 
-module.exports={pairFilter,classify,preferred,find,problem,isIssue,remaining};
+module.exports={pairFilter,classify,preferred,find,findConversion,problem,isIssue,remaining};

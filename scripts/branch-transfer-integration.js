@@ -117,13 +117,17 @@ async function main(){
  }
  const walletPin=await walletTransfer();
  const payoutContext=await funded.payoutContext(conn,tenant,receivingTeller,walletPin);
- assert(payoutContext.payoutAccounts.some(account=>String(account._id)===String(wallet._id)));
+ const selectedWallet=payoutContext.payoutAccounts.find(account=>account.currency==='UGX');
+ assert.equal(String(selectedWallet._id),String(wallet._id));
  assert(!payoutContext.payoutAccounts.some(account=>String(account._id)===String(destinationCash._id)),
   'A closed drawer cannot be selected when the wallet is ready for payout');
- const walletInput={...input(),verificationToken:walletPin.token,payoutAccountId:String(wallet._id),
+ const walletInput={...input(),verificationToken:walletPin.token,payoutCurrency:'UGX',payoutSelection:selectedWallet.payoutSelection,
   evidenceReference:'MTN-PAYOUT-'+nonce,note:'Provider statement shows the full amount paid to the verified receiver',confirmRecipientVerified:'yes'};
  await assert.rejects(funded.requestPayout(conn,tenant,receivingTeller,{...walletInput,confirmCashPaid:'yes'}),{status:403});
  const walletProof={confirmRecipientVerified:'yes',confirmPayoutCompleted:'yes'};
+ await assert.rejects(funded.requestPayout(conn,tenant,receivingTeller,{
+  ...walletInput,...walletProof,payoutAccountId:String(destinationCash._id)
+ }),{status:409});
  const express=require('express'),app=express();
  app.use(express.urlencoded({extended:false}),(req,_res,next)=>{
   Object.assign(req,{session:{},user:receivingTeller,tenant,tenantDb:conn,operationBranch:destination});next();
@@ -138,6 +142,7 @@ async function main(){
   assert.match(response.headers.get('location'),/^\/tenant\/funded\/[a-f0-9]{24}\/receipt/);
  }finally{await new Promise(resolve=>server.close(resolve));}
  const walletPosting=await fundedModels.models(conn).execution.findOne({idempotencyKey:walletInput.idempotencyKey});
+ assert.equal(String(walletPosting.accounts.payoutAccountId),String(wallet._id));
  assert.equal(walletPosting.payoutAccountKind,'wallet');
  assert.equal(walletPosting.status,'posted_manual');
  assert.equal(await amount(wallet._id),'50000','Wallet payout posts once with the receiving Cash Day closed');

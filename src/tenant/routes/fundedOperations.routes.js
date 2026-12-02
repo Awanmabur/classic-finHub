@@ -5,11 +5,23 @@ const financial=require('../../platform/services/actionThrottle.service').financ
 const {flash}=require('../../utils/view');
 const receiptPrint=require('../services/receiptPrint.service');
 const payoutRateError=error=>/^FX_RATE_(MISSING|EXPIRED|EXPIRING|CHANGED)$/.test(error.code);
+function fundsSummary(account){
+ if(!account)return undefined;
+ const {_id,name,kind,currency,status,reconciliationState,bookBalanceMinor}=account;
+ return {_id,name,kind,currency,status,reconciliationState,bookBalanceMinor};
+}
+function preparationJson(data){
+ const {accounts,collection,forexPreparation,bankingPayment}=data;
+ return {...data,accounts:accounts.map(fundsSummary),
+  collection:collection&&{...collection,account:fundsSummary(collection.account)},
+  forexPreparation:forexPreparation&&{...forexPreparation,foreign:fundsSummary(forexPreparation.foreign),settlement:fundsSummary(forexPreparation.settlement)},
+  bankingPayment:bankingPayment&&{...bankingPayment,account:fundsSummary(bankingPayment.account)}};
+}
 module.exports=function fundedOperationsRoutes({renderTenant}){
  const router=Router();
  router.use((req,res,next)=>{res.set({'Cache-Control':'private, no-store','X-Robots-Tag':'noindex, nofollow'});next();});
  router.get('/',async(req,res,next)=>{try{const data=await service.list(req.tenantDb,req.tenant,req.user,req.query);renderTenant(req,res,'funded/index','Manual financial movements','Reviewed balances and posted manual books.',data);}catch(error){next(error);}});
- router.get('/context',async(req,res,next)=>{try{const data=await service.prepare(req.tenantDb,req.tenant,req.user,req.query.sourceType,req.query.sourceId);res.json(data);}catch(error){next(error);}});
+ router.get('/context',async(req,res,next)=>{try{const data=await service.prepare(req.tenantDb,req.tenant,req.user,req.query.sourceType,req.query.sourceId);res.json(preparationJson(data));}catch(error){next(error);}});
  router.get('/prepare/:sourceType/:sourceId',async(req,res,next)=>{try{const data=await service.prepare(req.tenantDb,req.tenant,req.user,req.params.sourceType,req.params.sourceId);renderTenant(req,res,'funded/prepare','Record manual movement','Use the actual counted cash, wallet or statement balance.',data);}catch(error){next(error);}});
  router.get('/payout',async(req,res,next)=>{try{const data=await service.payoutContext(req.tenantDb,req.tenant,req.user,req.session.manualPayoutVerification);renderTenant(req,res,'funded/payout','Payout by PIN','Verify the receiver and record the completed payout.',{...data,rateDisplay:require('../services/forexRateUnits.service').display});}catch(error){next(error);}});
  router.post('/payout',financial,async(req,res,next)=>{let result;try{
@@ -23,7 +35,7 @@ module.exports=function fundedOperationsRoutes({renderTenant}){
   // The service atomically posts both interbranch sides and rejects unsafe retries.
   const posted=await service.finalizePayout(req.tenantDb,req.tenant,req.user,result.execution._id,req.body);
   flash(req,'good',posted.duplicate?'This PIN payout was already finalized.':
-   'Payout recorded from the selected account.');
+   'Payout recorded from the account for this currency.');
   require('../services/branchView.service').followRecord(req,result.execution);
   res.redirect(303,receiptPrint.funded(posted)||`/tenant/funded/${result.execution._id}`);
  }catch(error){
@@ -71,6 +83,8 @@ module.exports=function fundedOperationsRoutes({renderTenant}){
     throw service.fail('Confirm both actual Forex custody movements and the checked evidence before submitting');
   if(['banking','money_transfer'].includes(req.params.sourceType)&&req.body.confirmFinalMovement!=='yes')
     throw service.fail('Confirm that the real funds or account movement is complete before final posting');
+  if(req.params.sourceType==='money_transfer'&&!req.body.collectionSelection&&!(req.body.collectionAccountId&&req.body.clearingAccountId))
+    throw service.fail('Refresh the transfer to confirm its collection account');
   const result=await service.request(req.tenantDb,req.tenant,req.user,req.params.sourceType,req.params.sourceId,req.body);
   // All supported cashier movements post only after explicit evidence and account confirmation.
   // The ledger posting service remains the single auditable source of truth.

@@ -38,8 +38,8 @@ test('approved mobile money entry preserves the protected server contract and as
   assert.match(html,/action="\/tenant\/mobile-money\/cash-in"/);
   assert.match(html,/name="_csrf" value="protected-csrf"/);
   assert.match(html,new RegExp(`name="idempotencyKey" value="${requestKey}"`));
-  for(const field of ['customer','customerPhone','network','customerNote','amount','fee','currency','paymentMethod']) assert.match(html,new RegExp(`name="${field}"`));
-  for(const label of ['Customer and network','Customer phone','Customer name','Customer ID / note','Amount and accounts','No extra agent fee','Physical cash received from customer','Record deposit']) assert.ok(html.includes(label),label);
+  for(const field of ['customer','customerPhone','network','customerNote','amount','fee','currency','cashCurrency','paymentMethod']) assert.match(html,new RegExp(`name="${field}"`));
+  for(const label of ['Customer and network','Customer phone','Customer name','Customer ID / note','Currency and amount','No extra agent fee','Physical cash received from customer','Record deposit']) assert.ok(html.includes(label),label);
   assert.match(html,/<option value="Africell" data-market-currency=""(?: selected| disabled)*>Africell<\/option>/);
   assert.match(html,/name="paymentMethod" value="Cash"/);
   assert.doesNotMatch(html,/<option value="Wallet Balance">/);
@@ -176,7 +176,8 @@ test('deposit and withdrawal entry displays scoped actual book balances and netw
  const context=options();
  context.data.networksAvailable=[...require('../src/config/mobileNetworks').networks];
  context.operationBranch.currencies=['UGX','SSP'];
- context.data.funds={wallets:[{id:'wa',name:'MTN South Sudan float',kind:'wallet',network:'MTN SSD',currency:'SSP',expected:'SSP 250.00',expectedMinor:'25000',state:'active',reconciliation:'matched'}],paymentAccounts:[{id:'ca',name:'Agent drawer',kind:'cash',network:'',currency:'SSP',expected:'SSP 550.00',expectedMinor:'55000',state:'active',reconciliation:'matched'}],customerAccounts:[]};
+ context.data.funds={wallets:[{id:'wa',name:'MTN South Sudan float',kind:'wallet',network:'MTN SSD',currency:'SSP',expected:'SSP 250.00',expectedMinor:'25000',state:'active',reconciliation:'matched',assignedToOperator:true}],paymentAccounts:[{id:'ca',name:'Agent drawer',kind:'cash',network:'',currency:'SSP',expected:'SSP 550.00',expectedMinor:'55000',state:'active',reconciliation:'matched',assignedToOperator:true,postingReady:true}],customerAccounts:[]};
+ context.data.funds.entryPairs=require('../src/tenant/services/mobileMoneyFunds.service').entryPairs(context.data.funds,context.operationBranch,'operator');
  const html=await render('entry',context);
  assert.match(html,/data-market-currency="SSP"/);
  assert.match(html,/data-mobile-currency-field/);
@@ -258,40 +259,23 @@ test('authorized balance-readiness view provides actionable account status witho
  assert.doesNotMatch(html,/verified actual provider balance: UGX/);
 });
 
-test('cross-currency exchange shows exact provider and drawer currency, quote movements, and posting blockers',async()=>{
- const common=options();
- Object.assign(common.data,{
-  wallets:[{id:'wallet1',name:'MTN Uganda Float Wallet',network:'MTN',currency:'UGX'}],
-  drawers:[{id:'drawer1',name:'SSP Cash Drawer',currency:'SSP'}],
-  input:{operation:'withdraw_provider_receive_cash',walletAccountId:'wallet1',cashAccountId:'drawer1',providerAmount:'200000'},
-  selectedBranchId:'aaaaaaaaaaaaaaaaaaaaaaaa',
-  canExecute:false,
-  blockers:['No active approved authorization for this exact provider wallet and cash drawer.'],
-  result:{operation:'withdraw_provider_receive_cash',network:'MTN',providerCurrency:'UGX',cashCurrency:'SSP',
-   rateSide:'buy',rateDecimal:'4000',walletName:'MTN Uganda Float Wallet',cashName:'SSP Cash Drawer',
-   providerAmountMinor:'20000000',cashAmountMinor:'80000000000',walletDeltaMinor:'20000000',
-   cashDeltaMinor:'-80000000000',rateExpiresAt:new Date('2026-11-19T12:00:00Z')}
- });
- common.formatLocalDate=()=> '19 Nov 2026';
- const html=await render('fx',common);
- for(const label of ['Exchange quote','Customer sends electronic money','Customer receives physical cash',
-  'Wallet book movement','Drawer book movement','Exchange cannot be posted yet',
-  'No active approved authorization for this exact provider wallet and cash drawer.'])
-  assert.ok(html.includes(label),label);
- assert.match(html,/name="walletAccountId"/);
- assert.match(html,/name="cashAccountId"/);
- assert.match(html,/name="providerAmount"/);
- assert.doesNotMatch(html,/action="\/tenant\/mobile-money\/fx\/record"/);
- const ready=await render('fx',{...common,data:{...common.data,canExecute:true,blockers:[]}});
- assert.match(ready,/action="\/tenant\/mobile-money\/fx\/record"/);
- assert.match(ready,/name="providerReference"/);
- assert.match(ready,/name="providerAppConfirmed"/);
- assert.match(ready,/name="cashHandoverConfirmed"/);
+test('the owner can set an exchange rate in the normal cashier page',async()=>{
+ const owner=options();
+ owner.user.role='Tenant Owner';
+ owner.user.permissions=['*'];
+ owner.data.rateSetup={open:true,providerCurrencies:['UGX'],cashCurrencies:['SSP']};
+ const html=await render('entry',owner);
+ assert.match(html,/id="mobile-money-rate-settings" open/);
+ assert.match(html,/action="\/tenant\/mobile-money\/fx\/rates"/);
+ assert.match(html,/<select[^>]+name="fromCurrency"[^>]*>\s*<option value="UGX">UGX/);
+ assert.match(html,/<select[^>]+name="toCurrency"[^>]*>\s*<option value="SSP">SSP/);
+ assert.doesNotMatch(html,/<select[^>]+name="(?:walletAccountId|paymentAccountId)"/);
+ owner.user.role='Mobile Money Operator';
+ assert.doesNotMatch(await render('entry',owner),/id="mobile-money-rate-settings"/);
 });
 
 test('one original cashier form supports same/cross currency without a second page',async()=>{
  const base=options();base.data.operation='cash_out';
- base.data.fxState={selected:true,wallets:[],drawers:[]};
  const html=await render('entry',base);
  assert.ok(html.includes('action="/tenant/mobile-money/cash-out"'));
  assert.ok(html.includes('data-mobile-money-form'));
@@ -338,7 +322,7 @@ test('Mobile Money overview visibly links the existing cashier form even before 
  assert.match(html,/href="\/tenant\/treasury">Open money accounts/);
 });
 
-test('cashier form displays real wallets and SSP-first authorized drawers without permitting other operators',async()=>{
+test('cashier form maps each cash currency to its authorized drawer and wallet',async()=>{
  const base=options();
  base.data.funds={wallets:[
   {id:'own-wallet',name:'MTN wallet',kind:'wallet',network:'MTN',currency:'UGX',
@@ -347,22 +331,22 @@ test('cashier form displays real wallets and SSP-first authorized drawers withou
    assignedToOperator:false,shared:false,state:'active',reconciliation:'matched',expectedMinor:'900000'}
  ],paymentAccounts:[
   {id:'ugx-drawer',name:'UGX cash',kind:'cash',currency:'UGX',
-   assignedToOperator:true,state:'active',reconciliation:'matched',expectedMinor:'120000'},
+   assignedToOperator:true,state:'active',reconciliation:'matched',expectedMinor:'120000',postingReady:true},
   {id:'ssp-drawer',name:'SSP cash',kind:'cash',currency:'SSP',
-   assignedToOperator:true,state:'active',reconciliation:'matched',expectedMinor:'500000'},
+   assignedToOperator:true,state:'active',reconciliation:'matched',expectedMinor:'500000',postingReady:true},
   {id:'other-drawer',name:'Another cashier drawer',kind:'cash',currency:'SSP',
    assignedToOperator:false,state:'active',reconciliation:'matched',expectedMinor:'600000'}
  ]};
+ base.data.funds.entryPairs=require('../src/tenant/services/mobileMoneyFunds.service').entryPairs(base.data.funds,base.operationBranch,'operator');
+ base.data.entryCashCurrency='SSP';
  base.data.operation='cash_out';
  const html=await render('entry',base);
- assert.match(html,/1\. Provider float wallet → cash drawer/);
- assert.match(html,/option value="ssp-drawer"[^>]*selected/);
- assert.match(html,/option value="other-drawer"[^>]*disabled/);
- assert.match(html,/option value="other-wallet"[^>]*disabled/);
- assert.match(html,/assigned to another cashier/);
- const walletStart=html.indexOf('name="walletAccountId"');
- assert(walletStart>0 && walletStart<html.indexOf('name="amount"'),
-  'Cashier must choose a wallet before entering the amount');
+ assert.match(html,/<select[^>]+name="cashCurrency"[^>]*>[\s\S]*?<option value="SSP" selected>/);
+ assert.match(html,/name="paymentAccountId" data-payment-account value="ssp-drawer"/);
+ assert.match(html,/name="walletAccountId" data-wallet-account value="own-wallet"/);
+ assert.match(html,/data-cash-currency="UGX" data-wallet-id="own-wallet" data-cash-id="ugx-drawer"/);
+ assert.doesNotMatch(html,/<select[^>]+name="(?:walletAccountId|paymentAccountId)"/);
+ assert.doesNotMatch(html,/other-drawer|other-wallet/);
  assert.equal((html.match(/name="walletAccountId"/g)||[]).length,1);
  assert.equal((html.match(/name="paymentAccountId"/g)||[]).length,1);
 });

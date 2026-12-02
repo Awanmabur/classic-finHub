@@ -55,7 +55,11 @@ async function main(){
  const reviewData={decision:'approve',note:'Independent source documents, amounts and actual fund accounts checked'};
  async function bankSource(kind,amount,destinationId){return (await banking.createRequest(conn,tenant,owner,{kind,sourceId:'account:'+accountA._id,...(destinationId?{destinationId:'account:'+destinationId}:{}),currency:'UGX',amount,note:'Customer manual account instruction supported by the original cash voucher',paymentChannel:kind==='transfer_request'?'Internal transfer':'Cash',idempotencyKey:crypto.randomUUID()})).order;}
  async function manual(type,source,extra={}){const input=requestData(extra),result=await funded.request(conn,tenant,owner,type,source._id,input);return {...result,input};}
- const depositSource=await bankSource('deposit_request','10000'),deposit=await manual('banking',depositSource,{cashAccountId:String(cashFund._id)});
+ const depositSource=await bankSource('deposit_request','10000');
+ const preparedDeposit=await funded.prepare(conn,tenant,owner,'banking',depositSource._id);
+ assert.equal(String(preparedDeposit.bankingPayment.account._id),String(cashFund._id));
+ await assert.rejects(manual('banking',depositSource,{expectedCurrencyAccountId:String(stock._id)}),{status:409});
+ const deposit=await manual('banking',depositSource,{expectedCurrencyAccountId:String(cashFund._id)});
  assert.equal(await book(cashFund),1000000n);assert.equal(await customerBook(accountA),0n,'a pending instruction cannot create customer funds');
  assert((await funded.request(conn,tenant,owner,'banking',depositSource._id,deposit.input)).duplicate);
  await assert.rejects(funded.request(conn,tenant,owner,'banking',depositSource._id,{...deposit.input,note:'Changed accounting instructions must never reuse an idempotency key'}),{status:409});
@@ -156,23 +160,27 @@ async function main(){
   createdBy:owner.id,partyEntryMode:'saved_contact',
   sender:{contactId:sender._id,name:sender.fullName,phone:sender.phone,country:sender.country},
   beneficiary:{contactId:receiver._id,name:receiver.fullName,phone:receiver.phone,country:receiver.country},
-  capture:require('../src/tenant/services/operationCapture.service').parse('money_transfer',{transferMethod:'Cash'}),
+  capture:require('../src/tenant/services/operationCapture.service').parse('money_transfer',{transferMethod:'Automatic'}),
   currency:'UGX',amountMinor:'10000',feeMinor:'0',validDays:7,
   expiresAt:new Date(Date.now()+7*86400000),status:'requested'
  });
- const fxCollection=await manual('money_transfer',fxTransferSource,{
-  collectionAccountId:String(cashFund._id),clearingAccountId:String(clearing._id)});
+ const fxCollectionCtx=await funded.prepare(conn,tenant,owner,'money_transfer',fxTransferSource._id);
+ assert.equal(String(fxCollectionCtx.collection.account._id),String(cashFund._id));
+ await assert.rejects(manual('money_transfer',fxTransferSource,{collectionSelection:'changed'}),{status:409});
+ const fxCollection=await manual('money_transfer',fxTransferSource,{collectionSelection:fxCollectionCtx.collection.selection});
+ assert.equal(String(fxCollection.execution.accounts.collectionAccountId),String(cashFund._id));
+ assert.equal(String(fxCollection.execution.accounts.clearingAccountId),String(clearing._id));
  await funded.review(conn,tenant,reviewer,fxCollection.execution._id,reviewData);
  const fxPin=await funded.revealPin(conn,tenant,owner,fxCollection.execution._id);
  const fxMatched=await funded.checkPayout(conn,tenant,owner,{
   pin:fxPin.pin,senderPhone:'+256700111222',receiverNameCheck:'Verified receiver',
   identityDocument:'RECEIVER-IDENTITY-SSP'
  });
- const fxRequest=requestData({verificationToken:fxMatched.token,payoutAccountId:String(sspCash._id)});
+ const fxRequest=requestData({verificationToken:fxMatched.token,payoutCurrency:'SSP'});
  const missingPayoutCtx=await funded.payoutContext(conn,tenant,owner,fxMatched);
  assert(missingPayoutCtx.payoutAccounts.some(a=>String(a._id)===String(cashFund._id)),'native payout remains available');
  assert(!missingPayoutCtx.payoutAccounts.some(a=>String(a._id)===String(sspCash._id)));
- assert(missingPayoutCtx.rateIssues.some(message=>/No Buy rate for UGX → SSP is set/.test(message)));
+ assert(missingPayoutCtx.rateIssues.some(message=>/No Exchange rate for UGX → SSP is set/.test(message)));
  await assert.rejects(funded.requestPayout(conn,tenant,owner,fxRequest),{status:409,code:'FX_RATE_MISSING'});
  const sspUgxRateProposal=await forex.proposeRate(conn,tenant,owner,{
   fromCurrency:'SSP',toCurrency:'UGX',side:'sell',rateDecimal:'0.83333333',validHours:24,
@@ -183,7 +191,7 @@ async function main(){
  const expiresAt=sspUgxRate.expiresAt;
  const initialPayoutCtx=await funded.payoutContext(conn,tenant,owner,fxMatched);
  const reciprocalDrawer=initialPayoutCtx.payoutAccounts.find(a=>String(a._id)===String(sspCash._id));
- const payoutChoice={...fxRequest,rateChoice:reciprocalDrawer.rateChoice};
+ const payoutChoice={...fxRequest,rateChoice:reciprocalDrawer.rateChoice,payoutSelection:reciprocalDrawer.payoutSelection};
  await Rate.updateOne(rateRef,{$set:{expiresAt:new Date(Date.now()-1000)}});
  const expiredPayoutCtx=await funded.payoutContext(conn,tenant,owner,fxMatched);
  assert(!expiredPayoutCtx.payoutAccounts.some(a=>String(a._id)===String(sspCash._id)));
@@ -199,8 +207,10 @@ async function main(){
  assert.equal(fxPayoutCtx.payoutAccounts.find(a=>String(a._id)===String(sspCash._id)).payoutAmount,'SSP 12,000.00');
  const sspBefore=await book(sspCash),clearingBefore=await book(clearing);
  assert.equal(clearingBefore,10000n);
+ await assert.rejects(funded.requestPayout(conn,tenant,owner,{...payoutChoice,payoutSelection:'changed'}),{status:409});
  const fxPayout=await funded.requestPayout(conn,tenant,owner,payoutChoice);
  assert.equal(fxPayout.sameBranch,true);
+ assert.equal(String(fxPayout.execution.accounts.payoutAccountId),String(sspCash._id));
  assert.equal(String(fxPayout.execution.payoutFx.targetCurrency),'SSP');
  assert.equal(String(fxPayout.execution.payoutFx.payoutMinor),'1200000');
  assert.equal(fxPayout.execution.payoutFx.rateSourceDecimal,sspUgxRate.rateDecimal);
@@ -244,10 +254,10 @@ async function main(){
  for(const journal of await core.ledgerJournalModel(conn).find({}).select('_id').lean())assert.equal((await ledger.inspectJournal(conn,journal._id)).valid,true);
  const directDeposit=require('../src/tenant/customerAccounts/deposit');
  const depositAccount=await acct('DIRECT-DEPOSIT-'+nonce.toUpperCase());
- const depositInput=requestData({cashAccountId:String(cashFund._id),amount:'12345',pricingMode:'configured',pricingPolicy:'default',fee:'9999',confirmActualMoney:'yes'});
+ const depositInput=requestData({expectedCurrencyAccountId:String(cashFund._id),amount:'12345',pricingMode:'configured',pricingPolicy:'default',fee:'9999',confirmActualMoney:'yes'});
  const customerAccount=await directory.accountDetail(conn,tenant,owner,depositAccount._id);
- assert((await directDeposit.options(conn,tenant,owner,customerAccount)).some(account=>String(account._id)===depositInput.cashAccountId));
- assert.deepEqual(await directDeposit.options(conn,tenant,reviewer,customerAccount),[]);
+ assert.equal(String((await directDeposit.options(conn,tenant,owner,customerAccount)).account._id),depositInput.expectedCurrencyAccountId);
+ assert.equal(await directDeposit.options(conn,tenant,reviewer,customerAccount),null);
  const requestsBefore=await core.bankingRequestModel(conn).countDocuments(),customerBefore=await customerBook(depositAccount),drawerBefore=await book(cashFund);
  const bankingUsage=await Usage.findOne({tenantId:tenant._id,metric:'banking_requests'}).lean();
  await assert.rejects(directDeposit.request(conn,tenant,owner,depositAccount._id,{...depositInput,confirmActualMoney:''}),{status:400});
@@ -316,7 +326,9 @@ async function main(){
  assert.equal((await core.cashSessionModel(conn).findById(shift._id)).status,'approved');
  assert.equal(await customerBook(depositAccount),customerBefore+12345n,'closing the cash day does not spend or remove the customer balance');
  assert((await directDeposit.request(conn,tenant,owner,depositAccount._id,depositInput)).duplicate,'an identical retry retains its completed deposit after cash day closes');
- assert(!(await directDeposit.options(conn,tenant,owner,customerAccount)).some(account=>String(account._id)===depositInput.cashAccountId));
+ const afterClosing=await directDeposit.options(conn,tenant,owner,customerAccount);
+ assert.notEqual(String(afterClosing?.account?._id),depositInput.expectedCurrencyAccountId,'a closed drawer stops receiving new deposits');
+ await assert.rejects(directDeposit.request(conn,tenant,owner,depositAccount._id,{...depositInput,idempotencyKey:crypto.randomUUID()}),{status:409});
  // Every cash-handling module owns its own actual independently verified
  // drawer. The expected cash report must only show an operator's own drawer.
  const operatorDrawers=[];
@@ -519,13 +531,29 @@ async function main(){
  assert.equal(postedForex.capture.settlementMethod,'Wallet balance');
  assert.equal(await book(foreignWallet),11000n);
  assert.equal(await book(settlementWallet),63000n);
+ const autoExchange={...exchange,amount:'1',idempotencyKey:crypto.randomUUID(),fromCurrency:'USD',toCurrency:'UGX',
+  expectedForeignAccountId:String(foreignWallet._id),expectedSettlementAccountId:String(cashFund._id)};
+ delete autoExchange.foreignAccountId;
+ delete autoExchange.settlementAccountId;
+ const cashBeforeAuto=await book(cashFund);
+ const forexDrawerShift=await cash.open(conn,tenant,owner,{openingCash:String(cashBeforeAuto)});
+ await cash.decideOpening(conn,tenant,reviewer,forexDrawerShift._id,{decision:'approve',note:'Physical count confirms the ready UGX cash drawer'});
+ await assert.rejects(funded.recordForex(conn,tenant,owner,{
+  ...autoExchange,expectedSettlementAccountId:String(settlementWallet._id)
+ }),error=>error.status===409&&/money account.*changed/i.test(error.message));
+ const result=await funded.recordForex(conn,tenant,owner,autoExchange);
+ assert.equal(result.execution.status,'posted_manual');
+ assert.equal(String(result.execution.accounts.settlementAccountId),String(cashFund._id),'UGX automatically uses its ready cash drawer');
+ assert.equal(await book(cashFund),cashBeforeAuto-3700n);
+ assert.equal(await book(settlementWallet),63000n,'Automatic selection cannot debit the alternate wallet');
+ assert.equal((await funded.recordForex(conn,tenant,owner,autoExchange)).duplicate,true);
  assert.equal((await funded.recordForex(conn,tenant,owner,exchange)).duplicate,true);
  await assert.rejects(funded.recordForex(conn,tenant,owner,{...exchange,amount:'11'}),{status:409});
  const badWalletExchange={...exchange,idempotencyKey:crypto.randomUUID(),amount:'1000'};
  await assert.rejects(funded.recordForex(conn,tenant,owner,badWalletExchange),error=>error.status===409&&/Insufficient UGX/.test(error.message));
  assert.equal(await core.forexQuoteModel(conn).countDocuments({idempotencyKey:badWalletExchange.idempotencyKey}),0);
  assert.equal(await fundedModel.models(conn).execution.countDocuments({idempotencyKey:badWalletExchange.idempotencyKey}),0);
- assert.equal(await book(foreignWallet),11000n,'rejected exchange must leave both wallet balances and activity intact');
+ assert.equal(await book(foreignWallet),11100n,'rejected exchange must leave both wallet balances and activity intact');
  assert.equal(await book(settlementWallet),63000n);
  for(const ccy of ['UGX','USD'])assert.equal((await ledger.trialBalance(conn,{branchId:String(branch._id),currency:ccy})).balanced,true);
  const logs=JSON.stringify(await core.auditEventModel(conn).find({}).lean());assert(!logs.includes(revealed.pin),'audit must never contain payout PIN');

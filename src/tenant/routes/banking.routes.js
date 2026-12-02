@@ -132,7 +132,7 @@ function routes({renderTenant}){
     (order.kind!=='transfer_request'||order.destination?.referenceType==='customer_account')&&
     ['requested','approved_pending_bank'].includes(order.status);
    if(canPost){
-    flash(req,'good',duplicate?'Resume the existing transaction; do not repeat the money movement.':'Select the real source account and finalize this internal banking transaction.');
+    flash(req,'good',duplicate?'Resume the existing transaction; do not repeat the money movement.':'Confirm the movement to finish this banking transaction.');
     require('../services/branchView.service').followRecord(req,order);
     res.redirect(303,`/tenant/funded/prepare/banking/${order._id}`);
    }else{

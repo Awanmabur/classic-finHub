@@ -17,7 +17,9 @@ let connections=[];
 const oid=()=>new mongoose.Types.ObjectId();
 async function checkAccountPages(conn,tenant,owner,banker,bankerRow,account){
  const treasury=require('../src/tenant/treasury/service');
- const bank=await treasury.createAccount(conn,tenant,owner,{kind:'bank',code:'deposits',name:'Deposit bank',currency:'USD'});
+ const bank=await treasury.createAccount(conn,tenant,owner,{
+  kind:'bank',code:'deposits',name:'Deposit bank',currency:'USD',accountReference:'PRIVATE-TEST-BANK-REFERENCE'
+ });
  const opening=await treasury.requestObservation(conn,tenant,banker,bank._id,{
   kind:'opening',actualBalance:'0.00',evidenceType:'bank_statement',evidenceReference:'BANK-OPEN-1',
   observedAt:new Date(Date.now()-1000).toISOString(),note:'Checked the opening bank statement.',idempotencyKey:crypto.randomUUID()
@@ -64,8 +66,12 @@ async function checkAccountPages(conn,tenant,owner,banker,bankerRow,account){
   assert(depositForm,'Deposit submission is available from the account page');
   assert.match(depositForm,/name="confirmActualMoney"/);
   assert.doesNotMatch(depositForm,/Send to owner/);
+  assert.doesNotMatch(depositForm,/name="cashAccountId"/);
+  assert.match(depositForm,/Receiving account\s*<b>Deposit bank/);
+  const receivingAccount=depositForm.match(/name="expectedCurrencyAccountId" value="([^"]+)"/)?.[1];
+  assert.equal(receivingAccount,String(bank._id));
   const depositInput={
-   _csrf:token(depositForm),amount:'5.25',cashAccountId:String(bank._id),
+   _csrf:token(depositForm),amount:'5.25',expectedCurrencyAccountId:receivingAccount,
    evidenceReference:'BANK-DEPOSIT-2',note:'Received the deposit into the bank.',
    idempotencyKey:depositForm.match(/name="idempotencyKey" value="([^"]+)"/)[1],
    pricingMode:'configured',pricingPolicy:'default'
@@ -111,7 +117,8 @@ async function checkAccountPages(conn,tenant,owner,banker,bankerRow,account){
   const ownerDepositForm=ownerDepositPage.match(/<form method="post" action="\/tenant\/accounts\/[a-f0-9]+\/deposits"[^>]*>([\s\S]+?)<\/form>/)?.[1];
   assert.match(ownerDepositForm,/confirmActualMoney/);
   const ownerDeposit=await request(accountPath+'/deposits',{
-   _csrf:token(ownerDepositForm),amount:'1.25',cashAccountId:String(bank._id),confirmActualMoney:'yes',
+   _csrf:token(ownerDepositForm),amount:'1.25',
+   expectedCurrencyAccountId:ownerDepositForm.match(/name="expectedCurrencyAccountId" value="([^"]+)"/)?.[1],confirmActualMoney:'yes',
    evidenceReference:'BANK-DEPOSIT-OWNER',note:'Received and checked this deposit.',
    idempotencyKey:ownerDepositForm.match(/name="idempotencyKey" value="([^"]+)"/)[1],pricingMode:'configured',pricingPolicy:'default'
   });
@@ -119,6 +126,16 @@ async function checkAccountPages(conn,tenant,owner,banker,bankerRow,account){
   const immediate=await (await request(accountPath)).text();
   assert.match(immediate,/USD 129\.95/);
   assert.doesNotMatch(immediate,/Awaiting owner|Customer money to check/);
+  const {order:instruction}=await require('../src/tenant/services/banking.service').createRequest(conn,tenant,owner,{
+   kind:'deposit_request',sourceId:'account:'+account._id,currency:'USD',paymentChannel:'Bank settlement',
+   amount:'1.00',idempotencyKey:crypto.randomUUID()
+  });
+  const context=await request('/tenant/funded/context?sourceType=banking&sourceId='+instruction._id);
+  assert.equal(context.status,200);
+  const contextData=await context.json();
+  assert.equal(contextData.bankingPayment.account._id,String(bank._id));
+  assert.equal(contextData.accounts.find(choice=>choice._id===String(bank._id)).name,bank.name);
+  assert.doesNotMatch(JSON.stringify(contextData),/PRIVATE-TEST-BANK-REFERENCE|accountReference/);
  }finally{await new Promise(resolve=>server.close(resolve));}
 }
 async function main(){

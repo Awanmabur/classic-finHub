@@ -135,6 +135,14 @@ for (const [path,op,permission] of [['cash-in','cash_in','mobile_money.cash_in']
       // The client never chooses an accounting module or authorizes a rate.
       const T=require('../treasury/models').models(req.tenantDb).account;
       const OID=/^[a-f0-9]{24}$/i;
+      if(Object.hasOwn(req.body,'cashCurrency')){
+       const {wallet,cash}=await require('../services/mobileMoneyFunds.service').automaticEntryAccounts(
+        req.tenantDb,req.tenant,req.user,req.operationBranch,req.body);
+       req.body.currency=wallet.currency;
+       req.body.cashCurrency=cash.currency;
+       req.body.walletAccountId=wallet.id;
+       req.body.paymentAccountId=cash.id;
+      }
       const walletId=String(req.body.walletAccountId||''),cashId=String(req.body.paymentAccountId||'');
       if(!OID.test(walletId)||!OID.test(cashId)||!req.operationBranch){
         const error=new Error('Select your actual provider wallet and cash drawer');error.status=400;throw error;

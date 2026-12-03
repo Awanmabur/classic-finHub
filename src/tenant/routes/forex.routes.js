@@ -69,9 +69,10 @@ module.exports=function routes({renderTenant}){
  router.post('/exchanges',requirePermission('forex.quotes.create'),financial,async(req,res,next)=>{
   try{
    const result=await require('../services/fundedOperations.service').recordForex(req.tenantDb,req.tenant,req.user,req.body);
-   flash(req,'good',result.duplicate?'This exchange is already posted.':'Forex exchange recorded in both cash drawers.');
+   const receipt=require('../services/receiptPrint.service').funded(result);
+   if(!receipt)flash(req,'good',result.duplicate?'This exchange is already posted.':'Forex exchange recorded in both cash drawers.');
    require('../services/branchView.service').followRecord(req,result.source);
-   res.redirect(303,require('../services/receiptPrint.service').funded(result)||`/tenant/forex/${result.source._id}`);
+   res.redirect(303,receipt||`/tenant/forex/${result.source._id}`);
   }catch(e){next(e);}
  });
  router.get('/history',requirePermission('forex.view'),async(req,res,next)=>{

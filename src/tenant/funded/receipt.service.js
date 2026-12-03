@@ -47,7 +47,8 @@ async function fromDetail(conn,tenant,detail){
   branch:branch?.name||'Recorded operating branch',timeZone:zone,
   recordedAt:businessTime.format(row.reviewedAt||row.updatedAt||row.createdAt,zone),
   partyLabel,customer:party,status:reversed?'Reversed':'Posted to financial books',lines,reversed,
-  returnUrl:'/tenant/funded/'+String(row._id)
+  returnUrl:s.cashTrade?'/tenant/forex':'/tenant/funded/'+String(row._id),
+  ...(s.cashTrade?{returnLabel:'Back to Forex'}:{})
  };
 }
 module.exports={fromDetail};

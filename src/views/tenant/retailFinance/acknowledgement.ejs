@@ -26,5 +26,5 @@ const secondary=/^#[0-9a-fA-F]{6}$/.test(brand.secondary||'')?brand.secondary:'#
 </dl>
 <% if(brand.supportPhone){ %><p class="foot">Business support: <%= brand.supportPhone %></p><% } %>
 <% if(brand.footerNote){ %><p class="foot"><%= brand.footerNote %></p><% } %>
-<nav><a href="<%= receipt.returnUrl %>">Return to transaction</a><button id="printAcknowledgement" type="button"><%= receipt.reversed?'Print reversed record':'Print receipt' %></button></nav>
+<nav><a href="<%= receipt.returnUrl %>"><%= receipt.returnLabel||'Return to transaction' %></a><button id="printAcknowledgement" type="button"><%= receipt.reversed?'Print reversed record':'Print receipt' %></button></nav>
 <%- include('../partials/receipt-print-options') %></main><script src="/js/receipt-print.js?v=<%= typeof assetVersion==='undefined'?'1':assetVersion %>" defer></script></body></html>

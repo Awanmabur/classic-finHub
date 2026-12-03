@@ -187,7 +187,8 @@ function equivalent(existing,actor,branchId,v){return String(existing.createdBy)
  (existing.operation||'quote')===(v.operation||'quote')&&(existing.originModule||'forex')===(v.originModule||'forex')&&
  String(existing.originRecordId||'')===String(v.originRecordId||'')&&require('./operationCapture.service').equivalent('forex',existing.capture,v.capture)&&
  String(existing.rateId)===v.rateId&&Boolean(existing.sourceRateDecimal)===v.reverse&&existing.customerLabel===v.customerLabel&&existing.note===v.note&&
- acquisition.matches(existing.acquisitionCost,v.acquisitionCost,existing.toCurrency)&&
+ Boolean(existing.cashTrade)===v.cashTrade&&
+ (v.cashTrade||acquisition.matches(existing.acquisitionCost,v.acquisitionCost,existing.toCurrency))&&
  existing.sourceMinor.toString()===v.sourceMinor.toString()&&existing.validMinutes===v.validMinutes;}
 function quoteEconomics(input,rate){
  if(['buy','sell'].includes(input.operation)&&(!currencyCodes.includes(rate.fromCurrency)||!currencyCodes.includes(rate.toCurrency)))throw fail('Buy and sell operations require currencies supported by the funds books',409);
@@ -198,10 +199,12 @@ function quoteEconomics(input,rate){
  if(input.operation==='buy'&&proposedFee===targetMinor)throw fail('Commission must leave a positive customer settlement amount');
  return {sourceMinor,targetMinor};
 }
-async function createQuote(conn,tenant,actor,input,{session=null,directTrade=false}={}){
+async function createQuote(conn,tenant,actor,input,{session=null,directTrade=false,cashDrawerId=null}={}){
  moduleAccess(tenant,actor,'forex.quotes.create');if(!operator(actor))throw fail('Quote creation role required',403);
  const v=quoteInput(input);
- v.acquisitionCost=acquisition.read(input,actor,{operation:v.operation,directTrade:directTrade&&session?.inTransaction()});
+ v.cashTrade=Boolean(cashDrawerId);
+ if(v.cashTrade&&!(directTrade&&session?.inTransaction()))throw fail('Cash exchange must share the posting transaction',409);
+ v.acquisitionCost=v.cashTrade?null:acquisition.read(input,actor,{operation:v.operation,directTrade:directTrade&&session?.inTransaction()});
  if(v.originModule!=='forex'&&!hasModuleForUser(tenant,actor,v.originModule))throw fail('The source financial module is not assigned to this account',403);
  const Branch=session?{findOne:query=>branchModel(conn).findOne(query).session(session),find:query=>branchModel(conn).find(query).session(session)}:undefined;
  const branchId=String((await require('./transactionBranch.service').resolveTransactionBranch(conn,actor,input,{Branch}))._id);
@@ -241,13 +244,15 @@ async function createQuote(conn,tenant,actor,input,{session=null,directTrade=fal
   if(v.reverse&&await Rate.exists({branchId,...active,fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,side:directSide}).session(session))
    throw rateAvailability.problem('changed',direction);
   const {sourceMinor,targetMinor}=quoteEconomics(v,rate);
-  const acquisitionCost=acquisition.normalize(v.acquisitionCost,rate.toCurrency);
   // Do not apply legacy "additional commission" pricing on new direct Forex.
   // Historical quotes and their immutable captured fees are retained.
   // The exchange rate alone is not yet a measured realized profit.
   const branch=await branchModel(conn).findOneAndUpdate({_id:branchId,status:'active'},{$inc:{revision:1}},{session,new:true});
   if(!branch)throw fail('Assigned branch is unavailable',409);
   enabledPair(branch,rate.fromCurrency,rate.toCurrency);
+  const acquisitionCost=v.cashTrade&&v.operation==='sell'?await acquisition.resolve(conn,session,{
+   tenantId:authorization.tenant._id,branchId,foreignAccountId:cashDrawerId,fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,sourceMinor
+  }):acquisition.normalize(v.acquisitionCost,rate.toCurrency);
   await require('./forexOrigin.service').verify(conn,session,authorization.actor,branchId,{
    originModule:v.originModule,originRecordId:v.originRecordId,
    fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,
@@ -257,7 +262,7 @@ async function createQuote(conn,tenant,actor,input,{session=null,directTrade=fal
   [quote]=await Quote.create([{reference:`FX-${crypto.randomBytes(12).toString('hex').toUpperCase()}`,
    idempotencyKey:v.idempotencyKey,branchId,createdBy:actor.id,customerLabel:v.customerLabel,operation:v.operation,originModule:v.originModule,originRecordId:v.originRecordId,capture:v.capture,pricing:v.pricing,rateId:rate._id,
    fromCurrency:rate.fromCurrency,toCurrency:rate.toCurrency,rateDecimal:rate.rateDecimal,
-   sourceRateDecimal:rate.sourceRateDecimal,acquisitionCost,
+   sourceRateDecimal:rate.sourceRateDecimal,acquisitionCost,...(v.cashTrade?{cashTrade:true}:{}),
    sourceMinor:String(sourceMinor),targetMinor:String(targetMinor),note:v.note,validMinutes:v.validMinutes,
    expiresAt:new Date(directTrade?Math.min(now.getTime()+v.validMinutes*60000,new Date(rate.expiresAt).getTime()):now.getTime()+v.validMinutes*60000)}],{session});
   await auditEventModel(conn).create([{action:'forex.quote.created',actorId:actor.id,targetId:quote._id,

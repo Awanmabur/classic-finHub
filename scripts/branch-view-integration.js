@@ -69,8 +69,10 @@ async function main(){
  await expectPage(owner,`/tenant/reports?source=workspace&${filter}`,'VIEW EAST AUDIT','VIEW MAIN AUDIT');await expectPage(owner,'/tenant/analytics?source=workspace&days=7','VIEW_EAST_AUDIT','VIEW_MAIN_AUDIT');
  for(const path of ['/tenant/banking/deposit','/tenant/forex/buy','/tenant/money-transfer/send']){const form=await owner(path);assert.equal(form.response.status,200,path+': '+form.html.slice(0,500));assert.match(form.html,/Transactions at <strong>View Kampala Main/);if(path.includes('banking')){const choices=form.html.match(/<select[^>]*name="sourceId"[^>]*>[\s\S]*?<\/select>/)?.[0]||'';assert.match(choices,/VIEW_MAIN_BANK_REFERENCE/);assert.doesNotMatch(choices,/VIEW_EAST_BANK_REFERENCE/);}}
  const rootForex=await owner('/tenant/forex');assert.equal(rootForex.response.status,200,rootForex.html);
- const displayedRates=rootForex.html.match(/<tbody>[\s\S]*?<\/tbody>/)?.[0]||'',operatingRates=rootForex.html.match(/<select[^>]*name="rateId"[^>]*>[\s\S]*?<\/select>/)?.[0]||'';
- assert.match(displayedRates,/>1 USD = 4200 UGX</);assert.doesNotMatch(displayedRates,/>1 USD = 3700 UGX</);assert.match(operatingRates,/data-rate="3700"/);assert.doesNotMatch(operatingRates,/data-rate="4200"/);
+ assert.match(rootForex.html,/href="\/tenant\/forex\/rates"/);
+ assert.doesNotMatch(rootForex.html,/id="forexRateBoardTitle"/);
+ const operatingRates=rootForex.html.match(/<select[^>]*name="rateId"[^>]*>[\s\S]*?<\/select>/)?.[0]||'';
+ assert.match(operatingRates,/data-rate="3700"/);assert.doesNotMatch(operatingRates,/data-rate="4200"/);
  const rateBoard=await owner('/tenant/forex/rates');assert.equal(rateBoard.response.status,200,rateBoard.html);assert.match(rateBoard.html,/>1 USD = 4200 UGX</);assert.doesNotMatch(rateBoard.html,/>1 USD = 3700 UGX</);
  const failedForeign=await switchTo(owner,foreignBranch._id);assert.equal(failedForeign.response.status,404);await expectPage(owner,`/tenant/mobile-money/network-activity?${filter}`,'VIEW_EAST_MOBILE','VIEW_MAIN_MOBILE');
  await switchTo(owner,'all');const all=await expectPage(owner,`/tenant/mobile-money/network-activity?${filter}`,'VIEW_MAIN_MOBILE');assert.match(all.html,/VIEW_EAST_MOBILE/);await expectPage(owner,'/tenant/customers','VIEW_MAIN_CUSTOMER');

@@ -1,0 +1,30 @@
+<%
+ const recent=(data.records?.items||[]).filter(record=>record.status==='posted_manual').slice(0,8);
+ const originLabels={mobile_money:'Mobile Money',banking:'Banking',money_transfer:'Money Transfer'};
+ const localWhen=typeof formatLocalDate==='function'?formatLocalDate:
+  value=>new Date(value).toISOString().slice(0,16).replace('T',' ');
+ %>
+<section class="card" aria-label="Recent posted Forex transactions">
+ <div class="cardHead"><b>Recent exchanges</b><a class="btn" href="/tenant/forex/records?status=posted_manual">All transactions</a></div>
+ <div class="cardBody txList">
+  <% if(!recent.length){ %><p class="tiny">No completed exchanges yet.</p><% } %>
+  <% recent.forEach(record=>{
+   const direct=(record.originModule||'forex')==='forex'&&!record.originRecordId;
+   const showResult=direct&&record.operation==='sell'&&data.canViewForexResult;
+   const result=showResult?data.forexSaleResult(record):null;
+   const when=record.manualPostedAt||record.createdAt;
+   const movement=record.operation==='buy'?'Buy':record.operation==='sell'?'Sell':'Exchange';
+  %>
+  <div class="tx forexActivityRow">
+   <div class="txMeta">
+    <b><a href="/tenant/forex/<%= record._id %>"><%= record.reference %></a></b>
+    <span><%= movement %><% if(originLabels[record.originModule]){ %> · <%= originLabels[record.originModule] %><% } %><% if(when){ %> · <%= localWhen(when) %><% } %></span>
+   </div>
+   <div class="txAmt">
+    <%= data.amountLabel(record.sourceMinor,record.fromCurrency) %> / <%= data.amountLabel(record.targetMinor,record.toCurrency) %>
+    <% if(showResult){ %><small><%= result?'Profit / loss · '+result.formatted:'Cost unavailable' %></small><% } %>
+   </div>
+  </div>
+  <% }) %>
+ </div>
+</section>

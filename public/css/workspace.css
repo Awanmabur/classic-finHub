@@ -298,6 +298,12 @@
 #workspaceContent .mobileMoneyPage > .card + .card{
  margin-top:0;
 }
+#workspaceContent .forexActivityRow{align-items:flex-start;flex-wrap:wrap}
+#workspaceContent .forexActivityRow :is(.txMeta b,.txMeta span,.txAmt){
+ white-space:normal;
+ overflow-wrap:anywhere;
+}
+#workspaceContent .forexActivityRow .txAmt{margin-left:auto;min-width:0;max-width:100%}
 @media(max-width:650px){
  #workspaceContent{
   --workspace-section-gap:11px;
@@ -713,6 +719,59 @@
 }
 .cashCountConfirmation input{
  margin:0.2em 0 0;
+}
+.forexRatesPage{
+ container-type:inline-size;
+}
+.forexRatesLayout,.forexRateFields{
+ display:grid;
+ gap:var(--workspace-section-gap);
+}
+.forexRatesLayout{
+ align-items:start;
+ grid-template-columns:minmax(0,1fr);
+}
+@container (min-width:720px){
+ .forexRatesLayoutEditing{
+  grid-template-columns:minmax(16rem,2fr) minmax(0,3fr);
+ }
+}
+.forexRateRow{
+ display:grid;
+ grid-template-columns:repeat(2,minmax(0,1fr));
+ gap:10px;
+}
+.forexRateFields .field,.forexRateFields p{
+ margin:0;
+ min-width:0;
+}
+.forexRateFields .control{
+ min-width:0;
+}
+.forexRateFields>.btn{
+ justify-self:start;
+}
+.forexRateTable :is(th,td){
+ vertical-align:top;
+}
+.forexRateTable small{
+ display:block;
+ margin-top:3px;
+ color:var(--muted);
+}
+.forexRateTable :is(td:nth-child(2),td:last-child){
+ overflow-wrap:anywhere;
+}
+.forexRateRetire summary,.forexRateProposals summary{
+ cursor:pointer;
+}
+.forexRateRetire form{
+ min-width:7rem;
+ margin-top:6px;
+}
+.forexRateProposals form+form{
+ border-top:1px solid var(--line);
+ padding-top:var(--workspace-section-gap);
 }
 #workspaceContent .generalReportFilters.generalActivitySourceOnly{
  grid-template-columns:minmax(140px,280px) auto;

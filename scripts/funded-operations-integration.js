@@ -84,10 +84,18 @@ async function main(){
  const proposedSellRate=await forex.proposeRate(conn,tenant,owner,{fromCurrency:'USD',toCurrency:'UGX',side:'sell',rateDecimal:'3700.01',validHours:24,note:'Separately approved customer USD selling price for manual settlement'});
  const sellRate=await forex.decideRate(conn,tenant,reviewer,proposedSellRate._id,reviewData);
  async function quote(operation,amount,commission,originModule='forex',originRecordId=null){return (await forex.createQuote(conn,tenant,owner,{operation,originModule,originRecordId,rateId:String(operation==='sell'?sellRate._id:rate._id),customerLabel:'Actual customer',customerPhone:'+256700123456',amount,commission,note:'Customer agreed to the displayed manual exchange terms and counted notes',settlementMethod:'Cash',idempotencyKey:crypto.randomUUID()})).quote;}
- const buySource=await quote('buy','10','0'),buy=await manual('forex',buySource,{foreignAccountId:String(stock._id),settlementAccountId:String(cashFund._id)});
+ const buySource=await quote('buy','10','0'),buy=await manual('forex',buySource,{
+  idempotencyKey:buySource.idempotencyKey,foreignAccountId:String(stock._id),settlementAccountId:String(cashFund._id)
+ });
  await assert.rejects(funded.finalizeForex(conn,tenant,owner,buy.execution._id,{confirmFundsExchanged:'yes'}),{status:403},'missing receipt evidence confirmation cannot post');
  assert.equal((await funded.finalizeForex(conn,tenant,owner,buy.execution._id,{confirmFundsExchanged:'yes',confirmEvidenceChecked:'yes'})).execution.status,'posted_manual');
  assert((await funded.finalizeForex(conn,tenant,owner,buy.execution._id,{})).duplicate,'retry cannot post duplicate movement');
+ const previousDirectTrade=await funded.recordForex(conn,tenant,owner,{
+  ...buy.input,operation:'buy',rateId:String(rate._id),amount:'10',customerLabel:buySource.customerLabel,
+  customerPhone:buySource.capture.customerPhone,note:buySource.note,confirmFundsExchanged:'yes'
+ });
+ assert.equal(previousDirectTrade.duplicate,true,'already-posted exchanges using legacy currency stock remain replayable');
+ assert.equal(String(previousDirectTrade.execution._id),String(buy.execution._id));
  assert.equal(await book(stock),101000n);assert.equal(await book(cashFund),970000n);
  const boughtHistory=await historicalBalances.forRecord(conn,tenant,owner,'forex',
   await core.forexQuoteModel(conn).findById(buySource._id).lean());
@@ -521,40 +529,49 @@ async function main(){
  assert.equal(await customerBook(usdAccount),68n);
  const foreignWallet=await opened('DIRECT_FX_USD','wallet','USD','100.00',{network:'mGURUSH'});
  const settlementWallet=await opened('DIRECT_FX_UGX','wallet','UGX','100000',{network:'MTN'});
- const exchange={operation:'buy',rateId:String(rate._id),customerLabel:'Wallet Forex Customer',amount:'10',
-  foreignAccountId:String(foreignWallet._id),settlementAccountId:String(settlementWallet._id),
-  ...requestData({confirmFundsExchanged:'yes'})};
- const {execution:directForex,source:postedForex}=await funded.recordForex(conn,tenant,owner,exchange);
- assert.equal(directForex.status,'posted_manual');
- assert.equal(postedForex.status,'posted_manual');
- assert.equal(directForex.reviewedBy,null,'selected wallets post immediately after cashier confirmation');
- assert.equal(postedForex.capture.settlementMethod,'Wallet balance');
- assert.equal(await book(foreignWallet),11000n);
- assert.equal(await book(settlementWallet),63000n);
- const autoExchange={...exchange,amount:'1',idempotencyKey:crypto.randomUUID(),fromCurrency:'USD',toCurrency:'UGX',
-  expectedForeignAccountId:String(foreignWallet._id),expectedSettlementAccountId:String(cashFund._id)};
- delete autoExchange.foreignAccountId;
- delete autoExchange.settlementAccountId;
+ const usdDrawer=await opened('DIRECT_FX_CASH_USD','cash','USD','0.00');
+ await cash.open(conn,tenant,owner,{currency:'USD',openingCash:'0.00'},{ownerDirect:true});
+ const autoExchange={operation:'buy',rateId:String(rate._id),customerLabel:'Cash Forex Customer',amount:'10',
+  idempotencyKey:crypto.randomUUID(),fromCurrency:'USD',toCurrency:'UGX',
+  expectedForeignAccountId:String(usdDrawer._id),expectedSettlementAccountId:String(cashFund._id)};
+ await assert.rejects(funded.recordForex(conn,tenant,owner,autoExchange),
+  error=>error.status===409&&/cash day|cash drawer/i.test(error.message),'a wallet is no fallback when Cash Day is closed');
  const cashBeforeAuto=await book(cashFund);
  const forexDrawerShift=await cash.open(conn,tenant,owner,{openingCash:String(cashBeforeAuto)});
  await cash.decideOpening(conn,tenant,reviewer,forexDrawerShift._id,{decision:'approve',note:'Physical count confirms the ready UGX cash drawer'});
  await assert.rejects(funded.recordForex(conn,tenant,owner,{
   ...autoExchange,expectedSettlementAccountId:String(settlementWallet._id)
- }),error=>error.status===409&&/money account.*changed/i.test(error.message));
+ }),{status:409},'a stale submission cannot replace the assigned settlement drawer with a wallet');
+ await assert.rejects(funded.recordForex(conn,tenant,owner,{
+  operation:'buy',rateId:String(rate._id),customerLabel:'Cash Forex Customer',amount:'10',idempotencyKey:crypto.randomUUID(),
+  foreignAccountId:String(foreignWallet._id),settlementAccountId:String(settlementWallet._id)
+ }),{status:409},'legacy explicit selection cannot book a new direct trade to wallets');
  const result=await funded.recordForex(conn,tenant,owner,autoExchange);
  assert.equal(result.execution.status,'posted_manual');
+ assert.equal(result.source.status,'posted_manual');
+ assert.equal(result.execution.reviewedBy,null,'direct cash Forex posts at submission');
+ assert.equal(result.source.capture.settlementMethod,'Cash');
+ assert.equal(String(result.execution.accounts.foreignAccountId),String(usdDrawer._id),'USD automatically uses its ready cash drawer');
  assert.equal(String(result.execution.accounts.settlementAccountId),String(cashFund._id),'UGX automatically uses its ready cash drawer');
- assert.equal(await book(cashFund),cashBeforeAuto-3700n);
- assert.equal(await book(settlementWallet),63000n,'Automatic selection cannot debit the alternate wallet');
+ assert.equal(await book(usdDrawer),1000n);
+ assert.equal(await book(cashFund),cashBeforeAuto-37000n);
  assert.equal((await funded.recordForex(conn,tenant,owner,autoExchange)).duplicate,true);
- assert.equal((await funded.recordForex(conn,tenant,owner,exchange)).duplicate,true);
- await assert.rejects(funded.recordForex(conn,tenant,owner,{...exchange,amount:'11'}),{status:409});
- const badWalletExchange={...exchange,idempotencyKey:crypto.randomUUID(),amount:'1000'};
- await assert.rejects(funded.recordForex(conn,tenant,owner,badWalletExchange),error=>error.status===409&&/Insufficient UGX/.test(error.message));
- assert.equal(await core.forexQuoteModel(conn).countDocuments({idempotencyKey:badWalletExchange.idempotencyKey}),0);
- assert.equal(await fundedModel.models(conn).execution.countDocuments({idempotencyKey:badWalletExchange.idempotencyKey}),0);
- assert.equal(await book(foreignWallet),11100n,'rejected exchange must leave both wallet balances and activity intact');
- assert.equal(await book(settlementWallet),63000n);
+ await assert.rejects(funded.recordForex(conn,tenant,owner,{...autoExchange,amount:'11'}),{status:409});
+ const cashSale=await funded.recordForex(conn,tenant,owner,{
+  operation:'sell',rateId:String(sellRate._id),customerLabel:'Cash Forex Customer',amount:'5',idempotencyKey:crypto.randomUUID(),
+  foreignAccountId:String(usdDrawer._id),settlementAccountId:String(cashFund._id)
+ });
+ assert.equal(cashSale.execution.sourceSnapshot.acquisitionCost.amountMinor,'18500','the sale uses the actual prior cash purchase');
+ assert.equal(await book(usdDrawer),500n);
+ assert.equal(await book(cashFund),cashBeforeAuto-18500n);
+ const unaffordable={...autoExchange,idempotencyKey:crypto.randomUUID(),amount:'1000'};
+ await assert.rejects(funded.recordForex(conn,tenant,owner,unaffordable),error=>error.status===409&&/Insufficient UGX/.test(error.message));
+ assert.equal(await core.forexQuoteModel(conn).countDocuments({idempotencyKey:unaffordable.idempotencyKey}),0);
+ assert.equal(await fundedModel.models(conn).execution.countDocuments({idempotencyKey:unaffordable.idempotencyKey}),0);
+ assert.equal(await book(usdDrawer),500n,'a failed purchase cannot create cash inventory');
+ assert.equal(await book(cashFund),cashBeforeAuto-18500n,'a failed purchase cannot debit the other drawer');
+ assert.equal(await book(foreignWallet),10000n,'direct cash Forex leaves the alternate wallet untouched');
+ assert.equal(await book(settlementWallet),100000n);
  for(const ccy of ['UGX','USD'])assert.equal((await ledger.trialBalance(conn,{branchId:String(branch._id),currency:ccy})).balanced,true);
  const logs=JSON.stringify(await core.auditEventModel(conn).find({}).lean());assert(!logs.includes(revealed.pin),'audit must never contain payout PIN');
  console.log('PASS: atomic customer deposits, native-currency finance, standalone Forex, direct and reciprocal Banking FX, reciprocal PIN-verified remittance payout, correct cross-module reports, idempotency, rollback, journal integrity and tenant/role isolation.');

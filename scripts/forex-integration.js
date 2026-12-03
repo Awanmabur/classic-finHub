@@ -22,6 +22,7 @@ function localOnly(){
 }
 async function checkMeasuredSales({conn,tenant,branch},User,maker,reviewer){
  const funds=require('../src/tenant/treasury/service');
+ const cash=require('../src/tenant/services/cashDrawer.service');
  const funded=require('../src/tenant/services/fundedOperations.service');
  const earnings=require('../src/tenant/services/ownerReportEarnings.service');
  const {batch:Batch,account:Account}=funds.models(conn);
@@ -30,47 +31,62 @@ async function checkMeasuredSales({conn,tenant,branch},User,maker,reviewer){
  const owner={...maker,role:'Tenant Owner',permissions:['*']};
  // The earlier assertions already checked the original more restrictive quota.
  const activeTenant=await Tenant.findByIdAndUpdate(tenant._id,{$set:{'moduleGrants.0.limits.recordsPerMonth':20}},{new:true});
- const sell=await forex.proposeRate(conn,activeTenant,owner,{fromCurrency:'USD',toCurrency:'UGX',side:'sell',
-  rateDecimal:'4000',validHours:24,note:'Current price for measured direct Forex sales'},{activate:true});
- const open=async(kind,currency,name,actualBalance)=>{
-  const account=await funds.createAccount(conn,activeTenant,owner,{kind,currency,name});
+ const price=(side,rateDecimal,fromCurrency='USD',toCurrency='UGX')=>forex.proposeRate(conn,activeTenant,owner,{
+  fromCurrency,toCurrency,side,rateDecimal,validHours:24,note:'Recorded scratch cash exchange rate'
+ },{activate:true});
+ const open=async(currency,name,actualBalance)=>{
+  const account=await funds.createAccount(conn,activeTenant,owner,{kind:'cash',currency,name,operatorId:owner.id});
   await funds.confirmOwnerOpening(conn,activeTenant,owner,account._id,{actualBalance,idempotencyKey:crypto.randomUUID()});
+  await cash.open(conn,activeTenant,owner,{currency,openingCash:actualBalance},{ownerDirect:true});
   return account;
  };
- const stock=await open('forex_stock','USD','Inventory for measured Forex sales','100.00');
- const bank=await open('bank','UGX','Bank for measured Forex settlements','0');
- const input=(amount,acquisitionCost,acquisitionCostEvidence)=>({
-  branchId:String(branch._id),operation:'sell',rateId:String(sell._id),amount,
-  customerLabel:'Recorded scratch Forex customer',settlementMethod:'Bank settlement',
-  foreignAccountId:String(stock._id),settlementAccountId:String(bank._id),
-  confirmFundsExchanged:'yes',confirmEvidenceChecked:'yes',evidenceReference:'FX-SETTLEMENT-ACTUAL',
-  note:'Both sides of the exchange were checked and completed',idempotencyKey:crypto.randomUUID(),
-  acquisitionCost,acquisitionCostEvidence
+ const foreign=await open('USD','Foreign cash for measured Forex sales','1.00');
+ const settlement=await open('UGX','Settlement cash for measured Forex sales','100000');
+ const input=(operation,rateId,amount)=>({
+  operation,rateId:String(rateId),amount,customerLabel:'Recorded scratch Forex customer',
+  fromCurrency:'USD',toCurrency:'UGX',expectedForeignAccountId:String(foreign._id),
+  expectedSettlementAccountId:String(settlement._id),idempotencyKey:crypto.randomUUID()
  });
- const gainInput=input('10','37000','SUPPLIER-RECEIPT-GAIN');
- await assert.rejects(forex.createQuote(conn,activeTenant,owner,gainInput),e=>e.status===400&&/Acquisition cost/.test(e.message));
- const manager={...reviewer,role:'Branch Manager',permissions:permissionsFor('Branch Manager')};
- await User.updateOne({_id:reviewer.id},{$set:{role:manager.role}});
- await assert.rejects(funded.recordForex(conn,activeTenant,manager,gainInput),e=>e.status===403&&/tenant owner can record acquisition cost/.test(e.message));
- await User.updateOne({_id:reviewer.id},{$set:{role:reviewer.role}});
- await assert.rejects(funded.recordForex(conn,activeTenant,owner,{...gainInput,acquisitionCostEvidence:''}),
-  e=>e.status===400&&/purchase evidence reference/.test(e.message));
- await assert.rejects(funded.recordForex(conn,activeTenant,owner,{...gainInput,acquisitionCost:'37000.01'}),e=>e.status===400);
- const gain=await funded.recordForex(conn,activeTenant,owner,gainInput);
- assert.equal(gain.execution.status,'posted_manual');
- assert.deepEqual(gain.execution.sourceSnapshot.acquisitionCost,{amountMinor:'37000',reference:'SUPPLIER-RECEIPT-GAIN'});
- const receipt=await require('../src/tenant/funded/receipt.service').fromDetail(conn,activeTenant,gain);
- assert(!JSON.stringify(receipt).includes('SUPPLIER-RECEIPT-GAIN'));
- assert.equal((await funded.recordForex(conn,activeTenant,owner,gainInput)).duplicate,true);
- await assert.rejects(funded.recordForex(conn,activeTenant,owner,{...gainInput,acquisitionCost:'38000'}),e=>e.status===409);
- const loss=await funded.recordForex(conn,activeTenant,owner,input('5','21000','SUPPLIER-RECEIPT-LOSS'));
- const equal=await funded.recordForex(conn,activeTenant,owner,input('2','8000','SUPPLIER-RECEIPT-EQUAL'));
- const unknown=await funded.recordForex(conn,activeTenant,owner,input('1','',''));
- assert.equal(loss.execution.sourceSnapshot.acquisitionCost.amountMinor,'21000');
- assert.equal(equal.execution.sourceSnapshot.acquisitionCost.amountMinor,'8000');
+ const record=trade=>funded.recordForex(conn,activeTenant,owner,trade);
+ const book=async account=>String((await Account.findById(account._id)).bookBalanceMinor);
+ const firstSell=await price('sell','4000');
+ const firstBuy=await price('buy','3700');
+ const bought=await record(input('buy',firstBuy._id,'10'));
+ assert.equal(bought.execution.sourceSnapshot.acquisitionCost,undefined);
+ assert.equal(await book(foreign),'1100');
+ assert.equal(await book(settlement),'63000');
+ // Cash already in the drawer has no purchase record. It remains unmeasured
+ // and is consumed before the newer, documented purchases.
+ const unknown=await record(input('sell',firstSell._id,'1'));
  assert.equal(unknown.execution.sourceSnapshot.acquisitionCost,undefined);
- assert.equal(String((await Account.findById(stock._id)).bookBalanceMinor),'8200');
- assert.equal(String((await Account.findById(bank._id)).bookBalanceMinor),'72000');
+ const higherSell=await price('sell','4500');
+ const higherBuy=await price('buy','4200');
+ await record(input('buy',higherBuy._id,'5'));
+ const equalBuy=await price('buy','4000');
+ await record(input('buy',equalBuy._id,'2'));
+ await price('buy','3800');
+ const reverseRate=await price('buy','0.00025','UGX','USD');
+ await forex.retireRate(conn,activeTenant,owner,higherSell._id,{note:'Superseded by an equivalent-direction rate on the cash board'});
+ const sale=amount=>input('sell',`${reverseRate._id}:reverse`,amount);
+ const gainInput=sale('10');
+ const gain=await record(gainInput);
+ assert.equal(gain.execution.status,'posted_manual');
+ assert.equal(gain.execution.sourceSnapshot.rateDecimal,'4000');
+ assert.equal(gain.execution.sourceSnapshot.acquisitionCost.method,'fifo');
+ assert.equal(gain.execution.sourceSnapshot.acquisitionCost.amountMinor,'37000');
+ assert.match(gain.execution.sourceSnapshot.acquisitionCost.reference,/^CASH-FIFO:/);
+ const receipt=await require('../src/tenant/funded/receipt.service').fromDetail(conn,activeTenant,gain);
+ assert(!JSON.stringify(receipt).includes('CASH-FIFO:'));
+ const loss=await record(sale('5'));
+ const equal=await record({...sale('2'),acquisitionCost:'1',acquisitionCostEvidence:'UNTRUSTED-COST'});
+ const replay=await record(gainInput);
+ assert.equal(replay.duplicate,true,'retry after consuming the remaining lots keeps the original posting');
+ assert.deepEqual(replay.execution.sourceSnapshot.acquisitionCost,gain.execution.sourceSnapshot.acquisitionCost);
+ await assert.rejects(record({...gainInput,amount:'11'}),{status:409});
+ assert.equal(loss.execution.sourceSnapshot.acquisitionCost.amountMinor,'21000');
+ assert.equal(equal.execution.sourceSnapshot.acquisitionCost.amountMinor,'8000','submitted costs from an old client cannot replace recorded purchase costs');
+ assert.equal(await book(foreign),'0');
+ assert.equal(await book(settlement),'106000');
  const range={$gte:new Date(Date.now()-60000),$lt:new Date(Date.now()+60000)};
  const result=async()=>{
   const report=await earnings.earnings(conn,activeTenant,{branchId:String(branch._id)},range);
@@ -80,6 +96,7 @@ async function checkMeasuredSales({conn,tenant,branch},User,maker,reviewer){
  assert.equal(before.incomeMinor,'3000');
  assert.equal(before.expenseMinor,'1000');
  assert.equal(before.netMinor,'2000');
+ assert.equal(before.unmeasuredFxCount,1);
  const sourceRef=`FUNDED:${gain.execution._id}`;
  assert(await Batch.exists({sourceType:'forex',sourceRef}));
  const session=await conn.startSession();
@@ -93,12 +110,12 @@ async function checkMeasuredSales({conn,tenant,branch},User,maker,reviewer){
  assert.equal(after.incomeMinor,'0');
  assert.equal(after.expenseMinor,'1000');
  assert.equal(after.netMinor,'-1000');
- assert.equal(String((await Account.findById(stock._id)).bookBalanceMinor),'9200');
- assert.equal(String((await Account.findById(bank._id)).bookBalanceMinor),'32000');
+ assert.equal(await book(foreign),'1000');
+ assert.equal(await book(settlement),'66000');
  const ledger=require('../src/tenant/services/ledger.service');
  assert((await ledger.trialBalance(conn,{branchId:branch._id,currency:'UGX'})).balanced);
  assert((await ledger.trialBalance(conn,{branchId:branch._id,currency:'USD'})).balanced);
- console.log('PASS: Owner-evidenced Forex sales post exact gain and loss, preserve settlement, support replay, and reverse through Treasury');
+ console.log('PASS: Direct cash Forex uses original FIFO costs to post gain, loss and break-even sales, leaves unknown opening cost unmeasured, and preserves Treasury replay and reversal.');
 }
 async function main(){
  localOnly();await connectPlatformMongo();verifyReplicaPrimary(await mongoose.connection.db.admin().command({hello:1}));

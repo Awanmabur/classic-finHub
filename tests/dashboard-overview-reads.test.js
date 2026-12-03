@@ -61,7 +61,7 @@ test('dashboard statistics use the viewed branch setup while transaction choices
  const budget=[],configReads=[],conn={models:Object.fromEntries(['SecureMobileTransaction','BankingRequestV1','ForexQuoteV1','TransferOrderV1'].map(name=>[name,{find:query([],budget)}]))};
  const row=(kind,moduleKey,currency,extra={})=>({kind,moduleKey,currency,status:'active',reconciliationState:'matched',...extra});
  t.mock.method(require('../src/tenant/treasury/models'),'models',()=>({account:{find:query(filter=>String(filter.branchId)===other?
-  [row('bank','shared','UGX'),row('forex_stock','forex','USD')]:
+  [row('cash','shared','UGX',{operatorId:account}),row('cash','shared','USD',{operatorId:account})]:
   [row('wallet','mobile_money','UGX'),row('cash','shared','UGX',{operatorId:account})],configReads)}}));
  t.mock.method(require('../src/tenant/services/mobileMoneyFunds.service'),'context',async()=>({wallets:[],paymentAccounts:[]}));
  t.mock.method(require('../src/tenant/services/financeOverview.service'),'overview',async()=>({available:false}));
@@ -80,9 +80,11 @@ test('a configured cross-currency Mobile Money pair works without a standalone F
  assert.deepEqual(configuredModules(accounts,[],{mobile_money:true},{crossCurrencyMobileMoney:false}),[]);
 });
 
-test('wallets in two currencies enable direct Forex without currency-stock accounts',()=>{
+test('direct Forex needs cash drawers in two currencies',()=>{
  const {configuredModules}=require('../src/tenant/services/dashboardOverview.service');
  const wallets=[{kind:'wallet',currency:'USD'},{kind:'wallet',currency:'UGX'}];
- assert.deepEqual(configuredModules(wallets,[],{forex:true}),['forex']);
- assert.deepEqual(configuredModules(wallets.slice(0,1),[],{forex:true}),[]);
+ const drawers=[{kind:'cash',currency:'USD'},{kind:'cash',currency:'UGX'}];
+ assert.deepEqual(configuredModules(wallets,[],{forex:true}),[]);
+ assert.deepEqual(configuredModules([...wallets,drawers[0]],[],{forex:true}),[]);
+ assert.deepEqual(configuredModules(drawers,[],{forex:true}),['forex']);
 });

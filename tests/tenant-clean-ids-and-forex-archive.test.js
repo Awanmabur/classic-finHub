@@ -103,7 +103,7 @@ test('Forex rate board retires only an active immutable price with recorded acto
  assert.match(service,/action:'forex\.rate\.retired'/);
  const route=src('src/tenant/routes/forex.routes.js');
  assert.match(route,/router\.post\('\/rates\/:id\/retire'/);
- const view=src('src/views/tenant/forex/index.ejs');
+ const view=src('src/views/tenant/forex/rates.ejs');
  assert.match(view,/data-replace-forex-rate/);
  assert.match(view,/retiredRates/);
 });

@@ -44,7 +44,12 @@ function sourceSnapshot(type,source){
   return {...base,operation:source.operation,originModule:source.originModule||'forex',
    originRecordId:source.originRecordId?String(source.originRecordId):null,
    fromCurrency:source.fromCurrency,toCurrency:source.toCurrency,sourceMinor:minor(source.sourceMinor),targetMinor:minor(source.targetMinor),feeMinor:String(fee),settlementMethod:source.capture?.settlementMethod||'Cash',rateId:id(source.rateId),rateDecimal:String(source.rateDecimal),
-   ...(source.acquisitionCost?{acquisitionCost:{amountMinor:minor(source.acquisitionCost.amountMinor),reference:text(source.acquisitionCost.reference,'acquisition cost evidence',5,120)}}:{})};
+   ...(source.cashTrade?{cashTrade:true}:{}),
+   ...(source.acquisitionCost?{acquisitionCost:{
+    amountMinor:minor(source.acquisitionCost.amountMinor,source.acquisitionCost.method==='fifo'),
+    reference:text(source.acquisitionCost.reference,'acquisition cost evidence',5,120),
+    ...(source.acquisitionCost.method==='fifo'?{method:'fifo'}:{})
+   }}:{})};
  }
  if(!currencyCodes.includes(source.currency))throw fail('Unsupported manual financial currency',409);
  if(type==='banking'){
@@ -93,7 +98,6 @@ async function prepareIndexes(conn){await Promise.all([models.ensureTenantIndexe
 async function transaction(conn,work){const session=await conn.startSession();try{let result;await session.withTransaction(async()=>{result=await work(session);});return result;}finally{await session.endSession();}}
 function formInput(input={}){if(!UUID.test(String(input.idempotencyKey||'')))throw fail('Reload the form to obtain a new request reference');return {idempotencyKey:input.idempotencyKey,evidenceReference:text(input.evidenceReference,'counted cash / statement reference',5,120),note:text(input.note,'manual movement explanation',12,400)};}
 function paymentKind(method){return ['Cash','Cash payment'].includes(method)?'cash':['Mobile Money','Mobile money','Wallet Balance','Wallet balance'].includes(method)?'wallet':'bank';}
-const forexSettlementMethods=Object.freeze({cash:'Cash',wallet:'Wallet balance',bank:'Bank settlement',forex_stock:'Currency stock'});
 function arrayAccounts(result){return Array.isArray(result)?result:(result?.accounts||result?.items||[]);}
 function selectableAccount(account,actorId){return account.status==='active'&&account.openingBalanceMinor!=null&&Boolean(account.openingApprovedAt)&&account.reconciliationState==='matched'&&
  (!account.operatorId||String(account.operatorId)===String(actorId))&&(account.kind!=='cash'||String(account.operatorId||'')===String(actorId));}
@@ -104,19 +108,19 @@ async function availableAccounts(conn,tenant,actor,branchId,type,{currency=null,
 async function forexAccounts(conn,tenant,actor,branch,{session=null}={}){
  if(!branch||!hasPermission(actor,'treasury.view')||!hasPermission(actor,'treasury.observe'))return [];
  const accounts=(await availableAccounts(conn,tenant,actor,branch._id,'forex',{session})).filter(account=>
-  forexAccountKinds.includes(account.kind)&&branchCurrency.supports(branch,account.currency));
+  account.kind==='cash'&&branchCurrency.supports(branch,account.currency));
  return withOpenCashDrawers(conn,actor,branch._id,accounts,session);
 }
 function forexCurrencyAccounts(accounts,actor,currencies){
  return Object.fromEntries(currencies.map(currency=>{
-  const {status,account}=selectCurrencyAccount(accounts,{currency,actorId:actor.id,kinds:forexAccountKinds});
+  const {status,account}=selectCurrencyAccount(accounts,{currency,actorId:actor.id,kinds:['cash']});
   return [currency,{status,account:account?{id:String(account._id),name:account.name}:null}];
  }));
 }
-function requireForexAccount(accounts,actorId,currency){
- const {status,account}=selectCurrencyAccount(accounts,{currency,actorId,kinds:forexAccountKinds});
- if(status==='ambiguous')throw fail('Set a default '+currencyLabel(currency)+' account in Money accounts before recording the exchange.',409);
- if(!account)throw fail('No ready '+currencyLabel(currency)+' account. Check Money accounts or open Cash Day for that currency.',409);
+function requireForexAccount(accounts,actorId,currency,kinds=['cash']){
+ const {status,account}=selectCurrencyAccount(accounts,{currency,actorId,kinds});
+ if(status==='ambiguous')throw fail('Set a default '+currencyLabel(currency)+' cash drawer in Money Accounts.',409);
+ if(!account)throw fail('Open Cash Day for your '+currencyLabel(currency)+' cash drawer before exchanging.',409);
  return account;
 }
 function savedForexSelection(accounts,snapshot,actorId){
@@ -197,7 +201,7 @@ async function selectedAccounts(conn,authorization,snapshot,input,action,session
    result.foreignAccountId=selected;
   }else{
    const ready=await withOpenCashDrawers(conn,authorization.actor,snapshot.branchId,accounts,session);
-   result.foreignAccountId=String(requireForexAccount(ready,authorization.actor.id,snapshot.fromCurrency)._id);
+   result.foreignAccountId=String(requireForexAccount(ready,authorization.actor.id,snapshot.fromCurrency,forexAccountKinds)._id);
   }
   const settlementKind=snapshot.settlementMethod==='Currency stock'?'forex_stock':paymentKind(snapshot.settlementMethod);
   result.settlementAccountId=chooseAccount(input.settlementAccountId,settlementKind,snapshot.toCurrency,`${snapshot.toCurrency} settlement balance`);
@@ -357,12 +361,13 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
  // Internal-only path for a cashier-confirmed Forex trade. External HTTP
  // callers cannot select this mode; ordinary banking and transfer reviews
  // retain independent approval.
- const directForex=options.mode==='forex_cashier_confirmed';
+ const session=options.session||null;
+ const cashTrade=options.mode==='forex_cash_trade'&&session?.inTransaction();
+ const directForex=options.mode==='forex_cashier_confirmed'||cashTrade;
  const directPayout=options.mode==='pin_verified_payout';
  const directCashier=options.mode==='cashier_confirmed_collection_or_banking';
  const directFinal=directForex||directPayout||directCashier;
  const ownerResolution=options.mode==='tenant_owner_reconciliation';
- const session=options.session||null;
  const customerDeposit=directCashier&&options.customerDeposit===true&&session?.inTransaction();
  if(!tenant?.slug||conn.name!==tenantDbNameFromSlug(tenant.slug))throw fail('Manual financial workspace is invalid',403);
  if(!['approve','reject'].includes(input.decision))throw fail('Choose approve or reject');const note=text(input.note,'review evidence',12,400);
@@ -376,7 +381,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
  }else if(directForex){
   if(initial.sourceType!=='forex'||initial.action!=='forex'||!['Tenant Owner','Branch Manager','Forex Operator','Banking Operator','Money Transfer Operator'].includes(current.actor.role)||
     String(initial.createdBy)!==String(current.actor.id)||
-    input.confirmFundsExchanged!=='yes'||input.confirmEvidenceChecked!=='yes')
+    (cashTrade?initial.sourceSnapshot.cashTrade!==true:input.confirmFundsExchanged!=='yes'||input.confirmEvidenceChecked!=='yes'))
    throw fail('The originating Forex cashier must confirm actual receipt, payout and evidence before final posting',403);
  }else if(directPayout){
   if(initial.sourceType!=='money_transfer'||initial.action!=='transfer_payout'||
@@ -469,7 +474,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
     ...plan,evidenceRef:execution.evidenceReference,description:execution.note
    });
   const changes={status:'posted_manual',reviewedBy:directFinal?null:actor.id,reviewedAt:new Date(),
-   reviewNote:directForex?'Cashier attested actual custody and checked evidence; independent review not claimed':
+   reviewNote:cashTrade?note:directForex?'Cashier attested actual custody and checked evidence; independent review not claimed':
     directPayout?'PIN-verified cashier confirmed actual beneficiary identity and payout':
     directCashier?'Cashier attested completed funds or internal account movement; independent review not claimed':note,
    journalIds:posting.journalIds||[]};
@@ -495,7 +500,7 @@ async function review(conn,tenant,actor,executionId,input={},options={}){
    await Execution.updateOne({_id:execution.collectionExecutionId,action:'transfer_collect'},{$unset:{pinEncrypted:''},$inc:{revision:1}},{session});
   }
   await audit(conn,session,authorization.actor,posted,'manual.posted',{journalIds:(posting.journalIds||[]).map(String),
-   evidenceMode:ownerResolution?'tenant_owner_reconciliation':directForex?'cashier_attested_forex':directPayout?'cashier_confirmed_pin_payout':directCashier?'cashier_final_posting':'independently_reviewed_manual'});
+   evidenceMode:ownerResolution?'tenant_owner_reconciliation':cashTrade?'cash_drawer_exchange':directForex?'cashier_attested_forex':directPayout?'cashier_confirmed_pin_payout':directCashier?'cashier_final_posting':'independently_reviewed_manual'});
   return {execution:posted,source:changed,duplicate:false};
  }
  return session?save(session):transaction(conn,save);
@@ -813,24 +818,24 @@ async function finalizeForex(conn,tenant,actor,executionId,confirmation={}, {ses
 }
 async function recordForex(conn,tenant,actor,input={}){
  if(!['buy','sell'].includes(input.operation))throw fail('Choose whether to buy or sell the foreign currency');
- if(input.confirmFundsExchanged!=='yes')throw fail('Confirm both actual currency movements and check the evidence before recording');
+ const {idempotencyKey}=input;
+ if(!UUID.test(String(idempotencyKey||'')))throw fail('Reload the form to obtain a new request reference');
  const automatic=input.fromCurrency!==undefined||input.toCurrency!==undefined;
  if(automatic&&(!currencyCodes.includes(input.fromCurrency)||!currencyCodes.includes(input.toCurrency)||input.fromCurrency===input.toCurrency))
   throw fail('Choose two different currencies for the exchange');
  const expectedForeign=input.expectedForeignAccountId?id(input.expectedForeignAccountId):null;
  const expectedSettlement=input.expectedSettlementAccountId?id(input.expectedSettlementAccountId):null;
- if(automatic&&(!expectedForeign||!expectedSettlement))throw fail('Refresh the form to confirm the accounts for the selected currencies',409);
- const postingInput=formInput({...input,note:'Actual currency exchange confirmed with recorded evidence'});
+ if(automatic&&(!expectedForeign||!expectedSettlement))throw fail('Open Cash Day for the selected currency drawers, then reload the exchange form.',409);
  await prepareIndexes(conn);
  const post=()=>transaction(conn,async session=>{
   const current=await context(conn,tenant,actor,'forex','forex.quotes.create',session);
   const Branch={findOne:query=>models.branchModel(conn).findOne(query).session(session),find:query=>models.branchModel(conn).find(query).session(session)};
   const branch=await resolveTransactionBranch(conn,current.actor,{}, {Branch});
-  const prior=await fundedModels(conn).execution.findOne({idempotencyKey:postingInput.idempotencyKey}).session(session).lean();
+  const prior=await fundedModels(conn).execution.findOne({idempotencyKey}).session(session).lean();
   let foreignAccountId=automatic?expectedForeign:id(input.foreignAccountId);
   let settlementAccountId=automatic?expectedSettlement:id(input.settlementAccountId);
   if(foreignAccountId===settlementAccountId)throw fail('Choose different currencies for the exchange');
-  let settlementMethod;
+  let settlementMethod='Cash';
   if(prior){
    if(prior.sourceType!=='forex'||String(prior.createdBy)!==current.actor.id||String(prior.branchId)!==String(branch._id)||
     String(prior.accounts.foreignAccountId)!==foreignAccountId||String(prior.accounts.settlementAccountId)!==settlementAccountId)
@@ -844,22 +849,24 @@ async function recordForex(conn,tenant,actor,input={}){
     foreignAccountId=String(foreign._id);
     settlementAccountId=String(settlement._id);
     if(foreignAccountId!==expectedForeign||settlementAccountId!==expectedSettlement)
-     throw fail('A money account for the selected currency changed. Reload and confirm the correct accounts before recording.',409);
+     throw fail('A cash drawer for the selected currency changed. Reload before recording.',409);
    }
-   const settlement=accounts.find(account=>String(account._id)===settlementAccountId);
-   settlementMethod=forexSettlementMethods[settlement?.kind];
-   if(!settlementMethod||!accounts.some(account=>String(account._id)===foreignAccountId))
-    throw fail('Choose reconciled accounts in your operating branch. Cash drawers need an open Cash Day.',409);
+   if(![foreignAccountId,settlementAccountId].every(accountId=>accounts.some(account=>String(account._id)===accountId)))
+    throw fail('Both currencies need reconciled cash drawers and an open Cash Day in your operating branch.',409);
   }
+  const cashTrade=!prior||prior.sourceSnapshot.cashTrade===true;
   const {quote}=await require('./forex.service').createQuote(conn,current.tenant,current.actor,{
-   ...input,idempotencyKey:postingInput.idempotencyKey,settlementMethod
-  },{session,directTrade:true});
+   ...input,idempotencyKey,settlementMethod
+  },{session,directTrade:true,cashDrawerId:cashTrade?foreignAccountId:null});
   if(automatic&&(quote.fromCurrency!==input.fromCurrency||quote.toCurrency!==input.toCurrency))
    throw exchangeRates.problem('changed',{fromCurrency:input.fromCurrency,toCurrency:input.toCurrency,side:input.operation});
+  const note='Cash exchange recorded by the cashier';
+  const postingInput=cashTrade?{idempotencyKey,evidenceReference:quote.reference,note}:
+   {idempotencyKey,evidenceReference:input.evidenceReference??prior.evidenceReference,note:prior.note};
   const result=await request(conn,current.tenant,current.actor,'forex',quote._id,{...postingInput,foreignAccountId,settlementAccountId},{session});
   if(result.execution.status==='posted_manual')return {...result,source:quote};
-  return finalizeForex(conn,current.tenant,current.actor,result.execution._id,
-   {confirmFundsExchanged:'yes',confirmEvidenceChecked:'yes'},{session});
+  if(cashTrade)return review(conn,current.tenant,current.actor,result.execution._id,{decision:'approve',note},{session,mode:'forex_cash_trade'});
+  return finalizeForex(conn,current.tenant,current.actor,result.execution._id,{confirmFundsExchanged:input.confirmFundsExchanged,confirmEvidenceChecked:'yes'},{session});
  });
  try{return await post();}catch(error){
   if(error.code!==11000)throw error;

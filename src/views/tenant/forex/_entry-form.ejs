@@ -24,12 +24,12 @@
    const initialMaxValidity=firstRate?Math.min(60,Math.max(5,Math.floor((new Date(firstRate.expiresAt).getTime()-formTime-1000)/60000))):60;
    const initialValidity=Math.min(15,initialMaxValidity);
    const firstFromAccount=accounts[firstFrom]?.account,firstToAccount=accounts[firstTo]?.account;
-   const accountIssue=code=>accounts[code]?.status==='ambiguous'?'Set a default '+label(code)+' account in Money accounts.':
-    'No ready '+label(code)+' account. Check Money accounts or open Cash Day for that currency.'; %>
+   const accountIssue=code=>accounts[code]?.status==='ambiguous'?'Set a default '+label(code)+' cash drawer in Money Accounts.':
+    'Open Cash Day for your '+label(code)+' cash drawer.'; %>
 <input type="hidden" name="originModule" value="forex">
-<div class="formSection"><div class="formSectionTitle">Customer and operation</div>
- <div class="row2"><label class="field">Operation<input class="control" value="<%= operation==='buy'?'Buy forex from customer':operation==='sell'?'Sell forex to customer':'Indicative quotation' %>" readonly></label><label class="field">Customer name<input name="customerLabel" class="control" minlength="2" maxlength="120" placeholder="Customer full name" required></label></div>
- <label class="field">Customer phone<input class="control" name="customerPhone" type="tel" required maxlength="16" placeholder="+211..."></label>
+<div class="formSection"><div class="formSectionTitle">Customer</div>
+ <div class="row2"><label class="field">Customer name<input name="customerLabel" class="control" minlength="2" maxlength="120" placeholder="Customer full name" required></label>
+ <label class="field">Customer phone<input class="control" name="customerPhone" type="tel" required maxlength="16" placeholder="+211..."></label></div>
 </div>
 <div class="formSection"><div class="formSectionTitle">Currency exchange details</div>
  <div class="row2">
@@ -63,21 +63,9 @@
 <p class="tiny" data-forex-account-status role="status"><%= !firstFrom||!firstTo?'':firstFromAccount&&firstToAccount?
  (operation==='buy'?'Receive into '+firstFromAccount.name+' · Pay from '+firstToAccount.name:'Pay from '+firstFromAccount.name+' · Receive into '+firstToAccount.name):
  accountIssue(firstFromAccount?firstTo:firstFrom) %></p>
-<div class="formSection">
- <label class="field">Receipt or statement reference<input class="control" name="evidenceReference" minlength="5" maxlength="120" required></label>
- <label class="cashCountConfirmation"><input type="checkbox" name="confirmFundsExchanged" value="yes" required><span>I checked the evidence and confirm that both currency movements are complete.</span></label>
-</div>
- <% if(operation==='sell'&&typeof user!=='undefined'&&user.role==='Tenant Owner'){ %>
- <details class="logicNote"><summary>Record acquisition cost for profit calculation</summary><div class="formSection">
-  <div class="row2">
-   <label class="field">Actual cost of currency sold (<span data-forex-cost-currency><%= label(firstTo) %></span>)<input class="control" name="acquisitionCost" inputmode="decimal" maxlength="21" placeholder="Optional"></label>
-   <label class="field">Cost evidence reference<input class="control" name="acquisitionCostEvidence" maxlength="120" placeholder="Invoice or purchase reference"></label>
-  </div>
- </div></details>
- <% } %>
 <% } %>
 <details class="logicNote"><summary>Additional details</summary><div class="formSection"><div class="row2"><label class="field">ID / Passport No.<input class="control" name="identityDocument" maxlength="80" placeholder="Optional verification document"></label><% if(!direct){ %><label class="field">Settlement method<select class="control" name="settlementMethod"><% ['Cash','Bank settlement','Mobile money','Wallet balance'].forEach(method=>{ %><option><%= method %></option><% }) %></select></label><% } %></div>
- <div class="row2"><label class="field">Rate source<input class="control" name="rateSource" maxlength="120" value="Internal rate board" placeholder="Internal rate board / market quote"></label><label class="field">External reference<input class="control" name="externalReference" maxlength="120" placeholder="Slip, receipt, or optional ref"></label></div>
+ <% if(!direct){ %><div class="row2"><label class="field">Rate source<input class="control" name="rateSource" maxlength="120" value="Internal rate board" placeholder="Internal rate board / market quote"></label><label class="field">External reference<input class="control" name="externalReference" maxlength="120" placeholder="Slip, receipt, or optional ref"></label></div><% } %>
  <label class="field">Note / narration<input name="note" class="control" maxlength="400" placeholder="Optional teller note"></label>
 </div></details>
 <div class="summary"><div class="sumRow"><span><%= operation==='sell'?'Customer pays':operation==='buy'?'Customer receives':'Quoted settlement' %></span><b data-forex-total>—</b></div></div>

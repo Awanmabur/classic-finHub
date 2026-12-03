@@ -97,13 +97,13 @@ test('posted forex history remains branch and originator scoped when filtering',
  assert.deepEqual(query,{branchId:branch,createdBy:actorId,status:'posted_manual'});
  await assert.rejects(fx.listQuotes(null,base,actor('Forex Operator'),{status:'not_a_state'}),{status:400});
 });
-test('direct Forex forms offer approved trading rates and matching money accounts',async()=>{
+test('direct Forex forms show matched cash drawers and post with no extra evidence or cost fields',async()=>{
  const rates=[{_id:'507f1f77bcf86cd799439021',branchId:branch,status:'active',side:'quote',fromCurrency:'EUR',toCurrency:'USD',rateDecimal:'1.10',expiresAt:new Date(Date.now()+3600000)},
   {_id:'507f1f77bcf86cd799439022',branchId:branch,status:'active',side:'buy',fromCurrency:'USD',toCurrency:'SSP',rateDecimal:'100',expiresAt:new Date(Date.now()+10*60000)},
   {_id:'507f1f77bcf86cd799439023',branchId:branch,status:'active',side:'buy',fromCurrency:'KES',toCurrency:'USD',rateDecimal:'0.01',expiresAt:new Date(Date.now()+3600000)}];
  const template=path.join(__dirname,'../src/views/tenant/forex/_entry-form.ejs');
  const locals={currentBranchId:branch,user:actor('Forex Operator'),data:{rates,workspaceOperation:'buy',currencyChoices:[{code:'USD'},{code:'SSP'}],idempotencyKey:crypto.randomUUID(),
-  forexCurrencyAccounts:{USD:{status:'ready',account:{id:'foreign-wallet',name:'Dollar wallet'}},
+  forexCurrencyAccounts:{USD:{status:'ready',account:{id:'foreign-drawer',name:'Dollar Cash Drawer'}},
    SSP:{status:'ready',account:{id:'settlement-drawer',name:'SSP Cash Drawer'}}}}};
  const html=await ejs.renderFile(template,locals);
  assert.doesNotMatch(html,/value="(?:EUR|KES)"/);
@@ -116,15 +116,15 @@ test('direct Forex forms offer approved trading rates and matching money account
  assert.doesNotMatch(sellHtml,new RegExp(rates[1]._id));
  assert.match(sellHtml,/data-side="sell"/);
  assert.match(html,/data-expires-at="[^"]+"/);
- assert.match(html,/name="expectedForeignAccountId" value="foreign-wallet"/);
+ assert.match(html,/name="expectedForeignAccountId" value="foreign-drawer"/);
  assert.match(html,/name="expectedSettlementAccountId" value="settlement-drawer"/);
- assert.match(html,/Receive into Dollar wallet · Pay from SSP Cash Drawer/);
+ assert.match(html,/Receive into Dollar Cash Drawer · Pay from SSP Cash Drawer/);
  assert.doesNotMatch(html,/name="(?:foreignAccountId|settlementAccountId)"/);
- assert.match(html,/name="confirmFundsExchanged"[^>]+required/);
+ assert.doesNotMatch(html,/name="(?:evidenceReference|confirmFundsExchanged|acquisitionCost|acquisitionCostEvidence)"/);
  assert.doesNotMatch(html,/name="validMinutes"/,'instant exchanges only need a currently active rate');
  const indicative=await ejs.renderFile(template,{...locals,data:{...locals.data,workspaceOperation:'quote'}});
  assert.match(indicative,/value="EUR"/);
- assert.match(indicative,/Indicative quotation/);
+ assert.match(indicative,/Save exchange quote/);
  assert.match(indicative,/<input type="hidden" name="validMinutes" value="\d+"/);
 });
 test('Forex forms use a reverse rate when the same-side direct rate is unavailable',async()=>{
@@ -180,14 +180,27 @@ test('Standalone Forex reporting excludes customer details and uses branch-scope
  assert.equal(rows[0].module,'Forex');assert.equal(rows[0].volume,'UGX 20,000');
  assert(!('customerLabel' in rows[0]));assert(!('rateDecimal' in rows[0]));
 });
-test('Forex UI uses existing card layout, CSRF protection, independent controls and escapes user values',async()=>{
+test('Forex workspace puts trading results and completed activity ahead of the optional quote form',async()=>{
+ const finance=require('../src/tenant/services/financeOverview.service');
  const html=await ejs.renderFile(path.join(__dirname,'../src/views/tenant/forex/index.ejs'),{
-  user:{role:'Forex Operator'},csrfToken:'test-csrf',data:{canPropose:true,canQuote:true,canRateReview:false,canQuoteReview:false,
+  user:{role:'Tenant Owner'},csrfToken:'test-csrf',data:{canPropose:true,canQuote:true,canViewForexResult:true,forexSaleResult:finance.forexSaleResult,
    selectedBranchId:branch,branches:[{_id:branch,name:'Test',currency:'UGX'}],
-    currencyChoices:[{code:'UGX'},{code:'USD'},{code:'SSP'},{code:'KES'}],rates:[],records:{items:[]},rateQueue:[],quoteQueue:[],idempotencyKey:crypto.randomUUID(),amountLabel:fx.amountLabel}
+   currencyChoices:[{code:'UGX'},{code:'USD'},{code:'SSP'},{code:'KES'}],
+   forexToday:{count:2,bought:[],sold:[],canViewResult:true,profit:[{currency:'UGX',formatted:'UGX 500'}],unmeasuredSales:1},
+   records:{items:[
+    {_id:branch,reference:'FX-POSTED',operation:'sell',status:'posted_manual',fromCurrency:'USD',toCurrency:'UGX',sourceMinor:'100',targetMinor:'3500',acquisitionCost:{amountMinor:'3000'}},
+    {_id:branch,reference:'FX-QUOTE-ONLY',operation:'quote',status:'quoted'}
+   ]},idempotencyKey:crypto.randomUUID(),amountLabel:fx.amountLabel}
  });
- assert.match(html,/forex\/quotes/);assert.match(html,/forex\/rates/);assert.match(html,/name="side"/);assert.match(html,/name="_csrf" value="test-csrf"/);
- assert.doesNotMatch(html,/name="decision"/);assert.match(html,/record the actual exchange against opened currency accounts, and finalize it in the funds books/);
+ assert.match(html,/href="\/tenant\/forex\/(buy|sell)"/);assert.match(html,/href="\/tenant\/forex\/rates"/);
+ assert.match(html,/action="\/tenant\/forex\/quotes"/);assert.match(html,/name="_csrf" value="test-csrf"/);
+ assert.match(html,/Forex profit \/ loss/);assert.match(html,/1 sale without acquisition cost/);
+ assert.match(html,/FX-POSTED/);assert.match(html,/USD 1\.00 \/ UGX 3,500/);assert.match(html,/Profit \/ loss · UGX 500/);
+ assert.doesNotMatch(html,/FX-QUOTE-ONLY|name="side"|name="decision"/);
+ assert(html.indexOf('Forex profit / loss')<html.indexOf('Recent exchanges'));
+ assert(html.indexOf('Recent exchanges')<html.indexOf('Customer quote'));
+});
+test('Forex detail escapes captured customer labels',async()=>{
  const detail=await ejs.renderFile(path.join(__dirname,'../src/views/tenant/forex/detail.ejs'),{
   csrfToken:'x',data:{quote:{_id:branch,reference:'FX-test',status:'quoted',customerLabel:'<script>alert(1)<\/script>',
    fromCurrency:'UGX',toCurrency:'USD',sourceMinor:'20000',targetMinor:'550',rateDecimal:'0.000275',note:'Customer asked',expiresAt:new Date(),reviewNote:null},
@@ -204,7 +217,6 @@ test('Expiry worker cannot enumerate tenants without an authorized cursor',async
 });
 
 test('Forex forms keep branch pairs selectable and explain missing or expired rates',async()=>{
- const fs=require('node:fs');
  const template=path.join(__dirname,'../src/views/tenant/forex/_entry-form.ejs');
  const locals={
   currentBranchId:branch,user:actor('Forex Operator'),
@@ -221,9 +233,27 @@ test('Forex forms keep branch pairs selectable and explain missing or expired ra
  assert.match(expired,/Buy rate for USD → KSH has expired/);
  assert.match(expired,/href="\/tenant\/forex\/rates#forexRateProposalForm"/);
  assert.match(expired,/data-forex-save disabled/);
- const view=fs.readFileSync(path.join(__dirname,'../src/views/tenant/forex/index.ejs'),'utf8');
- assert.match(view,/actualForexCurrencies/);
- assert.match(view,/i===1\?'selected'/);
- const route=fs.readFileSync(path.join(__dirname,'../src/tenant/routes/forex.routes.js'),'utf8');
- assert.match(route,/currencyChoices:selected\?require\('\.\.\/services\/branchCurrency.service'\)\.options\(selected\):\[\]/);
+});
+
+test('Forex rates pairs the editor with active rates and keeps reciprocal rows read-only',async()=>{
+ const rateUnits=require('../src/tenant/services/forexRateUnits.service');
+ const rate={_id:'507f1f77bcf86cd799439041',branchId:branch,fromCurrency:'UGX',toCurrency:'USD',side:'buy',
+  rateDecimal:'0.000275',expiresAt:new Date(Date.now()+3600000)};
+ const data={rates:[rate,rateUnits.orient(rate,'USD','UGX')],rateQueue:[],retiredRates:[],canPropose:true,canRateReview:true,
+  currencyChoices:[{code:'UGX'},{code:'USD'},{code:'KES'}],rateDisplay:rateUnits.display};
+ const template=path.join(__dirname,'../src/views/tenant/forex/rates.ejs');
+ const locals={user:actor('Tenant Owner'),operationBranch:{_id:branch,name:'Main'},csrfToken:'csrf',data};
+ const html=await ejs.renderFile(template,locals);
+ assert.match(html,/forexRatesLayoutEditing[\s\S]*?id="forexRateProposalForm"[\s\S]*?aria-labelledby="forexRateBoardTitle"/);
+ assert.match(html,/name="_csrf" value="csrf"/);
+ assert.match(html,/name="toCurrency"[\s\S]*?value="USD" selected/);
+ assert.match(html,/1,000 UGX = 0.275 USD/);
+ assert.match(html,/Sell · Reverse rate/);
+ assert.equal((html.match(/data-replace-forex-rate/g)||[]).length,1);
+ assert.match(html,/data-units="1000" data-amount="0.275"/);
+ assert.match(html,/href="\/tenant\/forex\/rates\?rates=retired#retired-rates"/);
+ assert.doesNotMatch(html,/\/tenant\/forex\/exchanges|Recent quotations/);
+ const readOnly=await ejs.renderFile(template,{...locals,data:{...data,canPropose:false,canRateReview:false}});
+ assert.match(readOnly,/id="forexRateBoardTitle"/);
+ assert.doesNotMatch(readOnly,/forexRatesLayoutEditing|forexRateProposalForm|data-replace-forex-rate/);
 });

@@ -1,0 +1,28 @@
+<%
+ const today=data.forexToday;
+ const missing=Number(today?.unmeasuredSales||0);
+ const cards=today&&!today.reason&&!today.limited?[
+  ...(today.canViewResult?[{
+   title:'Forex profit / loss',items:today.profit,empty:missing?'Cost unavailable':'No sales with a recorded result',
+   note:missing?missing+' sale'+(missing===1?'':'s')+' without acquisition cost':'Measured in each settlement currency',
+   noteTone:missing?'warn':'',noteDot:missing>0
+  }]:[]),
+  {title:'Completed exchanges',value:new Intl.NumberFormat('en').format(today.count)},
+  {title:'Currency bought',items:today.bought,empty:'None today'},
+  {title:'Currency sold',items:today.sold,empty:'None today'}
+ ]:[];
+ %>
+<% if(today){ %>
+<section class="card" aria-label="Today's Forex activity">
+ <div class="cardHead"><b>Forex today</b></div>
+ <div class="cardBody">
+  <% if(today.reason||today.limited){ %>
+   <p class="tiny"><%= today.reason||'Too many exchanges for today’s overview. Open the Forex report.' %></p>
+  <% }else{ %>
+   <div class="dashboardStatsGrid">
+    <% cards.forEach(card=>{ %><%- include('../../partials/stat-card',{...card,textual:Boolean(card.empty)}) %><% }) %>
+   </div>
+  <% } %>
+ </div>
+</section>
+<% } %>

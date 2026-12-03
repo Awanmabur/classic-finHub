@@ -3,12 +3,11 @@
 // check the current operator, ledger integrity, liquidity and independent review.
 const core=require('../models');
 const {models:fundModels}=require('../treasury/models');
-const {canUsePaymentWallet}=require('../treasury/service');
 const {hasModuleForUser,hasPermission}=require('../services/moduleAccess.service');
 const {permissionsFor,requiresTenantMfa}=require('../../config/roles');
 const branchView=require('../services/branchView.service');
 const branchCurrency=require('../services/branchCurrency.service');
-const {forexAccountKinds,selectCurrencyAccount}=require('../services/currencyFundsSelection.service');
+const {selectCurrencyAccount}=require('../services/currencyFundsSelection.service');
 const {activeRateBoard}=require('../services/forexRateUnits.service');
 const SPECS=Object.freeze({
  mobile_money:{label:'Mobile Money',path:'/tenant/mobile-money',create:'mobile_money.cash_in',review:'mobile_money.review'},
@@ -79,7 +78,7 @@ function build({tenant,actor,allBranches,people,accounts=[],shifts=[],rates=[],c
    const reviewers=people.filter(person=>permitted(person)&&(person.role==='Tenant Owner'||key(person.branchId)===key(branch._id))&&hasModuleForUser(tenant,staffActor(person),module)&&hasPermission(staffActor(person),spec.review)&&hasPermission(staffActor(person),'treasury.review')&&(module!=='banking'||accountAccess(person)));
    const independent=branchPeople.filter(person=>reviewers.some(reviewer=>key(reviewer._id)!==key(person._id)));
    const isForex=module==='forex';
-   const branchAccounts=(isForex?accounts:fundRows).filter(account=>key(account.branchId)===key(branch._id));
+   const branchAccounts=fundRows.filter(account=>key(account.branchId)===key(branch._id));
    const branchRates=isForex?activeRateBoard(rates.filter(rate=>key(rate.branchId)===key(branch._id)&&['buy','sell'].includes(rate.side)&&rate.reviewedBy),now):[];
    for(const currency of branchCurrency.supported(branch)){
     const currencyBranch={...branch,currency},currencyRates=branchRates.filter(rate=>rate.toCurrency===currency&&branchCurrency.supports(branch,rate.fromCurrency));
@@ -87,14 +86,12 @@ function build({tenant,actor,allBranches,people,accounts=[],shifts=[],rates=[],c
     const openCash=(account,person)=>key(account.operatorId)===key(person._id)&&shifts.some(shift=>
      key(shift.operatorId)===key(person._id)&&key(shift.branchId)===key(branch._id)&&shift.currency===account.currency&&
      shift.status==='open'&&shift.openingVerifiedAt&&(key(shift.treasuryAccountId)===key(account._id)||(isForex&&!shift.treasuryAccountId)));
-    const operatorAccounts=person=>eligibleAccounts.filter(account=>
-     (eligible(account,person,tenant)||(isForex&&canUsePaymentWallet(account,'forex')&&(!account.operatorId||key(account.operatorId)===key(person._id))))&&
-     (account.kind!=='cash'||openCash(account,person)));
+    const operatorAccounts=person=>eligibleAccounts.filter(account=>eligible(account,person,tenant)&&(account.kind!=='cash'||openCash(account,person)));
     const funded=isForex?branchPeople.filter(person=>{
      const personActor=staffActor(person);
      if(!hasPermission(personActor,'treasury.view')||!hasPermission(personActor,'treasury.observe'))return false;
-     const ready=operatorAccounts(person).filter(account=>usable(account)&&(['shared','forex'].includes(account.moduleKey)||canUsePaymentWallet(account,'forex')));
-     const selected=code=>selectCurrencyAccount(ready,{currency:code,actorId:person._id,kinds:forexAccountKinds}).account;
+     const ready=operatorAccounts(person).filter(usable);
+     const selected=code=>selectCurrencyAccount(ready,{currency:code,actorId:person._id,kinds:['cash']}).account;
      return Boolean(selected(currency)&&currencyRates.some(rate=>selected(rate.fromCurrency)));
     }):independent.filter(person=>(module!=='banking'||accountAccess(person))&&reviewers.some(reviewer=>key(reviewer._id)!==key(person._id)&&
      fundedPath(module,operatorAccounts(person).filter(account=>account.moduleKey==='shared'||hasModuleForUser(tenant,staffActor(reviewer),account.moduleKey)),currencyBranch,customerAccounts)));
@@ -105,7 +102,7 @@ function build({tenant,actor,allBranches,people,accounts=[],shifts=[],rates=[],c
     if(isForex&&!currencyRates.length)problems.push(`Set a live exchange rate for ${currency} and another branch currency.`);
     if(module==='banking'&&!customerAccounts.some(account=>key(account.branchId)===key(branch._id)&&account.currency===currency))problems.push(`Create an active ${currency} internal customer account with a liability ledger mapping. Operator and reviewer both need Customer Accounts access.`);
     if(branchPeople.length&&funded.length<branchPeople.length)problems.push(isForex?
-     `${branchPeople.length-funded.length} operator(s) need ready accounts in ${currency} and a currency they can exchange. Open Cash Day for their drawers and set a default when several accounts match.`:
+     `${branchPeople.length-funded.length} operator(s) need open cash drawers in ${currency} and a currency they can exchange.`:
      `${branchPeople.length-funded.length} operator(s) lack a reviewed ${currency} funds path${module==='money_transfer'?' for collection and cash payout with a shared transfer payable':''}. Cash requires their own verified ${currency} shift; reviewers need the underlying account modules.`);
     const state=problems.length?'blocked':ambiguities?'attention':'ready';
     if(ambiguities)problems.push(`${ambiguities} account group(s) need a default or an explicit account choice.`);
@@ -155,9 +152,7 @@ async function snapshot(conn,tenant,actor){
  const allBranches=await core.branchModel(conn).find({status:'active'}).select('_id name code currency currencies').sort({_id:1}).lean();
  const scope=branchView.canViewBranches(actor)?branchView.readScope(actor):{branchId:actor.branchId};
  if(scope.branchId&&!allBranches.some(branch=>key(branch._id)===key(scope.branchId)))throw Object.assign(new Error('The selected viewing branch is inactive or unavailable.'),{status:403});
- const accountModules=new Set(['shared',...modules]);
- if(modules.includes('forex'))accountModules.add('mobile_money');
- const fundFilter={tenantId:tenant._id,...scope,status:{$ne:'archived'},moduleKey:{$in:[...accountModules]}};
+ const fundFilter={tenantId:tenant._id,...scope,status:{$ne:'archived'},moduleKey:{$in:['shared',...modules]}};
  const {account,observation,adjustment}=fundModels(conn),canFunds=modules.length&&hasPermission(actor,'treasury.view');
  const directory=require('../customerAccounts/models');
  const [people,accounts,shifts,rates,customerAccounts]=await Promise.all([

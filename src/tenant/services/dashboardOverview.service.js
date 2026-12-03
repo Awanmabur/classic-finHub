@@ -13,7 +13,7 @@ const paymentKinds=['cash','bank','wallet'];
 function configuredModules(accounts,customerCurrencies,enabled,{crossCurrencyMobileMoney=process.env.CLASSICFIN_MOMO_FX_POSTING_ENABLED==='true'}={}){
  const payments=accounts.filter(account=>paymentKinds.includes(account.kind));
  const clearing=accounts.filter(account=>account.kind==='transfer_clearing');
- const exchangeAccounts=accounts.filter(account=>account.kind==='forex_stock'||paymentKinds.includes(account.kind));
+ const cashCurrencies=new Set(accounts.filter(account=>account.kind==='cash').map(account=>account.currency));
  const wallets=accounts.filter(account=>account.kind==='wallet');
  const payable=currency=>payments.some(account=>account.currency===currency);
  const canBank=customerCurrencies.some(payable)||(enabled.forex&&customerCurrencies.length>1);
@@ -22,7 +22,7 @@ function configuredModules(accounts,customerCurrencies,enabled,{crossCurrencyMob
    payment.kind!=='wallet'&&(payment.currency===wallet.currency||crossCurrencyMobileMoney&&payment.kind==='cash'))),
   money_transfer:clearing.some(account=>payable(account.currency)),
   banking:canBank,
-  forex:new Set(exchangeAccounts.map(account=>account.currency)).size>1,
+  forex:cashCurrencies.size>1,
   expenses:payments.length>0
  }).filter(([key,configured])=>configured&&enabled[key]).map(([key])=>key);
 }

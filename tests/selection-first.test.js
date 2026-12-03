@@ -100,7 +100,7 @@ test('public pages list individual modules and preserve the approved login field
 test('routine validity periods are automatic while administrative presets remain selectable and bounded',()=>{
   const f=require('node:fs');
   for(const [file,field] of [
-    ['tenant/forex/index.ejs','validHours'],
+    ['tenant/forex/rates.ejs','validHours'],
     ['tenant/approvals/index.ejs','expiresHours']
   ]){
     const template=f.readFileSync(path.join(views,file),'utf8');

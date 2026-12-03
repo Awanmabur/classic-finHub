@@ -38,7 +38,7 @@ async function fromDetail(conn,tenant,detail){
   }
  }
  lines.unshift(['Source reference',String(row.sourceReference)]);
- lines.push(['Checked evidence reference',String(row.evidenceReference)]);
+ if(!s.cashTrade)lines.push(['Checked evidence reference',String(row.evidenceReference)]);
  return {
   documentType:row.sourceType==='money_transfer'?
     (row.action==='transfer_collect'?'Transfer collection receipt':'Transfer payout receipt'):

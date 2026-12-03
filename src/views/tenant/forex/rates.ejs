@@ -1,0 +1,148 @@
+<% const currentBranch=typeof operationBranch==='undefined'?null:operationBranch;
+   const currentBranchId=String(currentBranch?._id||'');
+   const branches=typeof viewBranches==='undefined'?[]:viewBranches;
+   const branchNames=new Map(branches.map(branch=>[String(branch._id),branch.name]));
+   if(currentBranch)branchNames.set(currentBranchId,currentBranch.name);
+   const actualForexCurrencies=data.currencyChoices.map(option=>option.code);
+   const proposalCurrencies=[...new Set([...actualForexCurrencies,'EUR'])];
+   const canEdit=data.canPropose&&currentBranch&&proposalCurrencies.length>=2;
+   const canManage=data.canPropose&&currentBranch;
+   const currencyLabel=code=>code==='KES'?'KSH':code;
+   const pairLabel=rate=>currencyLabel(rate.fromCurrency)+' → '+currencyLabel(rate.toCurrency);
+   const sideLabel=side=>side==='buy'?'Buy':side==='sell'?'Sell':'Quote';
+   const dateTime=value=>new Date(value).toISOString();
+   const shortDate=value=>dateTime(value).slice(0,16).replace('T',' ');
+   const rateAmount=rate=>{
+    const display=data.rateDisplay(rate.rateDecimal,rate.fromCurrency);
+    return {units:display.units,amount:display.rate,text:display.units.toLocaleString('en-US')+' '+currencyLabel(rate.fromCurrency)};
+   }; %>
+<section class="view show tenantContentFlow forexRatesPage">
+ <% if(data.canPropose&&!currentBranch){ %>
+  <%- include('../../partials/operation-branch',{currentBranch,branchProblem:typeof operationBranchError==='string'&&operationBranchError||'Assign an active operating branch to set rates.',user}) %>
+ <% } %>
+ <div class="forexRatesLayout<%= canEdit?' forexRatesLayoutEditing':'' %>">
+  <% if(canEdit){ %>
+   <form class="card" id="forexRateProposalForm" method="post" action="/tenant/forex/rates" autocomplete="off">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <div class="cardHead"><b>Set exchange rate</b><span><%= currentBranch.name %></span></div>
+    <div class="cardBody forexRateFields">
+     <div class="forexRateRow">
+      <% [['fromCurrency','Source currency',0],['toCurrency','Target currency',1]].forEach(([name,label,selected])=>{ %>
+       <label class="field"><%= label %>
+        <select class="control" name="<%= name %>" required>
+         <% proposalCurrencies.forEach((code,i)=>{ %><option value="<%= code %>" <%= i===selected?'selected':'' %>><%= code==='EUR'?'EUR (quote only)':currencyLabel(code) %></option><% }) %>
+        </select>
+       </label>
+      <% }) %>
+     </div>
+     <div class="forexRateRow">
+      <label class="field">Rate for
+       <select class="control" name="side" required>
+        <option value="buy">Buy source currency</option>
+        <option value="sell">Sell source currency</option>
+        <option value="quote">Indicative quote</option>
+       </select>
+      </label>
+      <label class="field">Valid for
+       <select class="control" name="validHours" required><% for(let hours=1;hours<=72;hours++){ %><option value="<%= hours %>" <%= hours===24?'selected':'' %>><%= hours %> hour<%= hours===1?'':'s' %></option><% } %></select>
+      </label>
+     </div>
+     <div class="forexRateRow">
+      <label class="field">Source amount
+       <select name="rateBaseUnits" class="control" required>
+        <option value="1">1 unit</option><option value="100">100 units</option><option value="1000" <%= ['UGX','KES','SSP'].includes(proposalCurrencies[0])?'selected':'' %>>1,000 units</option>
+       </select>
+      </label>
+      <label class="field">Target amount
+       <input name="quotedRate" class="control" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,8})?" placeholder="0" required>
+      </label>
+     </div>
+     <label class="field">Rate source or reason
+      <textarea name="note" class="control" rows="2" minlength="12" maxlength="400" required></textarea>
+     </label>
+     <button class="btn btnPrimary" type="submit">Save rate</button>
+    </div>
+   </form>
+  <% } %>
+  <section class="card" aria-labelledby="forexRateBoardTitle">
+   <div class="cardHead">
+    <b id="forexRateBoardTitle">Active rates</b>
+    <a class="btn" href="<%= data.showRetiredRates?'/tenant/forex/rates':'/tenant/forex/rates?rates=retired#retired-rates' %>"><%= data.showRetiredRates?'Hide retired rates':'Retired rates' %></a>
+   </div>
+   <% if(data.rates.length){ %>
+    <div class="cardBody tableWrap" aria-label="Active exchange rates">
+     <table class="forexRateTable">
+      <thead><tr><th scope="col">Pair</th><th scope="col">Rate</th><th scope="col">Expires (UTC)</th><% if(canManage){ %><th scope="col">Actions</th><% } %></tr></thead>
+      <tbody>
+       <% data.rates.forEach(rate=>{ const display=rateAmount(rate);
+          const managed=canManage&&!rate.reciprocal&&String(rate.branchId)===currentBranchId;
+          const replaceable=managed&&canEdit&&proposalCurrencies.includes(rate.fromCurrency)&&proposalCurrencies.includes(rate.toCurrency);
+          const branchName=branchNames.get(String(rate.branchId)); %>
+        <tr>
+         <td><b><%= pairLabel(rate) %></b><small><%= sideLabel(rate.side) %><%= rate.reciprocal?' · Reverse rate':'' %><%= branchName?' · '+branchName:'' %></small></td>
+         <td><%= display.text %> <%= rate.reciprocal?'≈':'=' %> <%= display.amount %> <%= currencyLabel(rate.toCurrency) %></td>
+         <td><time datetime="<%= dateTime(rate.expiresAt) %>"><%= shortDate(rate.expiresAt) %></time></td>
+         <% if(canManage){ %><td>
+          <% if(replaceable){ %>
+           <a href="#forexRateProposalForm" data-replace-forex-rate data-from="<%= rate.fromCurrency %>" data-to="<%= rate.toCurrency %>" data-side="<%= rate.side %>" data-units="<%= display.units %>" data-amount="<%= display.amount %>">Replace</a>
+          <% } %>
+          <% if(managed&&data.canRateReview){ %>
+           <details class="forexRateRetire"><summary>Retire</summary>
+            <form method="post" action="/tenant/forex/rates/<%= rate._id %>/retire">
+             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+             <label class="field">Reason<textarea class="control" name="note" minlength="12" maxlength="400" rows="2" required></textarea></label>
+             <button class="btn" type="submit">Retire rate</button>
+            </form>
+           </details>
+          <% } %>
+         </td><% } %>
+        </tr>
+       <% }) %>
+      </tbody>
+     </table>
+    </div>
+   <% }else{ %>
+    <div class="cardBody"><p class="tiny">No active rates in this view.</p></div>
+   <% } %>
+  </section>
+ </div>
+ <% if(data.showRetiredRates){ %>
+  <section id="retired-rates" class="card" aria-labelledby="forexRetiredRatesTitle">
+   <div class="cardHead"><b id="forexRetiredRatesTitle">Retired rates</b></div>
+   <% if(data.retiredRates.length){ %>
+    <div class="cardBody tableWrap" aria-label="Retired exchange rates">
+     <table class="forexRateTable">
+      <thead><tr><th scope="col">Pair</th><th scope="col">Rate</th><th scope="col">Retired (UTC)</th><th scope="col">Reason</th></tr></thead>
+      <tbody>
+       <% data.retiredRates.forEach(rate=>{ const display=rateAmount(rate); %>
+        <tr>
+         <td><b><%= pairLabel(rate) %></b><small><%= sideLabel(rate.side) %></small></td>
+         <td><%= display.text %> = <%= display.amount %> <%= currencyLabel(rate.toCurrency) %></td>
+         <td><% if(rate.retiredAt){ %><time datetime="<%= dateTime(rate.retiredAt) %>"><%= shortDate(rate.retiredAt) %></time><% }else{ %>—<% } %></td>
+         <td><%= rate.retireNote||'—' %></td>
+        </tr>
+       <% }) %>
+      </tbody>
+     </table>
+    </div>
+   <% }else{ %><div class="cardBody"><p class="tiny">No retired rates in this view.</p></div><% } %>
+  </section>
+ <% } %>
+ <% if(data.canRateReview&&data.rateQueue.length){ %>
+  <details class="card forexRateProposals">
+   <summary class="cardHead"><b>Saved rate proposals (<%= data.rateQueue.length %>)</b></summary>
+   <div class="cardBody workspaceStack">
+    <% data.rateQueue.forEach(rate=>{ const display=rateAmount(rate); %>
+     <form class="forexRateFields" method="post" action="/tenant/forex/rates/<%= rate._id %>/review">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <strong><%= pairLabel(rate) %> · <%= sideLabel(rate.side) %> · <%= display.text %> = <%= display.amount %> <%= currencyLabel(rate.toCurrency) %></strong>
+      <p class="tiny"><%= rate.note %></p>
+      <label class="field">Reason<textarea name="note" class="control" minlength="12" maxlength="400" rows="2" required></textarea></label>
+      <div class="rowBtns"><button class="btn btnPrimary" name="decision" value="approve">Activate rate</button><button class="btn" name="decision" value="reject">Reject</button></div>
+     </form>
+    <% }) %>
+   </div>
+  </details>
+ <% } %>
+</section>
+<% if(canEdit){ %><script src="/js/forex-rates.js?v=<%= typeof assetVersion==='undefined'?'1':assetVersion %>" defer></script><% } %>

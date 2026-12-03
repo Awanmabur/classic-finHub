@@ -1,4 +1,5 @@
 'use strict';
+const {postedForexActivity,forexSaleResult}=require('../src/tenant/services/financeOverview.service');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -77,6 +78,42 @@ test('posted Forex exchanges appear in reports without pretending spread is reco
  assert.match(html,/USD 10.00/);
  assert.match(html,/USD 5.00/);
  assert.match(html,/not net income or realized trading profit/);
+});
+test('Forex today keeps known gains and losses in settlement currency and accounts for unknown costs',async()=>{
+ const branch={_id:'507f1f77bcf86cd799439011'},staff='507f1f77bcf86cd799439012';
+ const sale={operation:'sell',fromCurrency:'USD',toCurrency:'UGX',sourceMinor:'100',targetMinor:'3500'};
+ const records=[
+  {...sale,acquisitionCost:{amountMinor:'3000'}},
+  {...sale,toCurrency:'SSP',acquisitionCost:{amountMinor:'5000'}},
+  {...sale,toCurrency:'SSP',targetMinor:'2000',acquisitionCost:{method:'fifo',amountMinor:'0'}},
+  {...sale,operation:'buy'},
+  sale,
+  {...sale,originModule:'banking',originRecordId:staff,acquisitionCost:{amountMinor:'500'}}
+ ].map(record=>({...record,status:'posted_manual'}));
+ records.push({...sale,acquisitionCost:{amountMinor:'1000'},status:'reversed_manual'});
+ const filters=[];
+ const connection={models:{ForexQuoteV1:{find(filter){
+  filters.push(filter);
+  return {select(){return this;},limit(){return this;},maxTimeMS(){return this;},lean(){
+   return records.filter(record=>record.status===filter.status&&filter.originModule.$in.includes(record.originModule??null)&&!record.originRecordId);
+  }};
+ }}}};
+ const period={now:new Date('2026-11-18T10:00:00.000Z'),timeZone:'Africa/Kampala'};
+ const owner=await postedForexActivity(connection,{}, {id:staff,role:'Tenant Owner',permissions:['*']},branch,period);
+ assert.equal(owner.count,5);
+ assert.equal(owner.unmeasuredSales,1);
+ assert.deepEqual(owner.profit.map(({currency,amountMinor})=>[currency,amountMinor]),[['SSP','500'],['UGX','500']]);
+ assert.equal(forexSaleResult({...sale,acquisitionCost:{amountMinor:'3500'}}).amountMinor,'0');
+ assert.equal(forexSaleResult({...sale,acquisitionCost:{amountMinor:'5000'}}).amountMinor,'-1500');
+ assert.equal(forexSaleResult({...sale,acquisitionCost:{amountMinor:'0'}}),null);
+ assert.equal(filters[0].status,'posted_manual');
+ assert.deepEqual(filters[0].manualExecutionId,{$type:'objectId'});
+ assert.equal(String(filters[0].branchId),branch._id);
+ assert.equal(filters[0].manualPostedAt.$gte.toISOString(),'2026-11-17T21:00:00.000Z');
+ const operator=await postedForexActivity(connection,{}, {id:staff,branchId:branch._id,role:'Forex Operator',permissions:['treasury.view']},branch,period);
+ assert.equal(String(filters[1].createdBy),staff);
+ assert.equal(operator.canViewResult,false);
+ assert.equal(operator.profit,undefined);
 });
 test('phone financial stats are two-up and long tables remain horizontally scrollable',()=>{
  const css=source('public/css/dashboard-layout.css');

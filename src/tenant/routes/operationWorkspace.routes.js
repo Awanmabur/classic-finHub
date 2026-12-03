@@ -36,9 +36,11 @@ module.exports=function operationWorkspaceRoutes({renderTenant,moduleKey}){
   router.get(path,async(req,res,next)=>{
    try{
     const data=await workspace.formContext(req.tenantDb,req.tenant,req.user,moduleKey,req.operationBranch,req.query);
-    data.financeOverview=await require('../services/financeOverview.service').moduleOverview(
-     req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey,viewBranchId:req.viewBranchId,viewBranch:req.viewBranch});
     if(moduleKey==='forex'){
+     const finance=require('../services/financeOverview.service');
+     data.forexToday=await finance.forexToday(req);
+     data.canViewForexResult=req.user.role==='Tenant Owner';
+     data.forexSaleResult=finance.forexSaleResult;
      data.rateDisplay=require('../services/forexRateUnits.service').display;
      if(data.canQuote&&req.operationBranch){
       const actor=require('../services/branchView.service').withoutReadView(req.user);
@@ -46,6 +48,9 @@ module.exports=function operationWorkspaceRoutes({renderTenant,moduleKey}){
       const accounts=await funds.forexAccounts(req.tenantDb,req.tenant,actor,req.operationBranch);
       data.forexCurrencyAccounts=funds.forexCurrencyAccounts(accounts,actor,require('../services/branchCurrency.service').supported(req.operationBranch));
      }
+    }else{
+     data.financeOverview=await require('../services/financeOverview.service').moduleOverview(
+      req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey,viewBranchId:req.viewBranchId,viewBranch:req.viewBranch});
     }
     data.canFx=require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'forex')&&
      require('../services/moduleAccess.service').hasPermission(req.user,'forex.quotes.create');
@@ -90,13 +95,20 @@ module.exports=function operationWorkspaceRoutes({renderTenant,moduleKey}){
   router.get('/cash-impact',(req,res,next)=>render(req,res,next,'workspace','Forex cash impact',{mode:'cash'}));
   router.get('/cash-stock',(req,res,next)=>res.redirect(303,'/tenant/forex/cash-impact'));
   router.get('/rates',async(req,res,next)=>{
-   try{const data=await workspace.formContext(req.tenantDb,req.tenant,req.user,moduleKey,req.operationBranch,req.query);
-    data.rateDisplay=require('../services/forexRateUnits.service').display;
-    data.rates=await require('../services/forex.service').rateBoard(req.tenantDb,req.tenant,req.user);
-    data.financeOverview=await require('../services/financeOverview.service').moduleOverview(
-     req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey,viewBranchId:req.viewBranchId,viewBranch:req.viewBranch});
-    Object.assign(data,{workspaceTitle:'Active rate board',workspaceOperation:'rates'});
-    renderTenant(req,res,'forex/index','Active rate board','Approved indicative exchange rates and independent review.',data);
+   try{
+    const fx=require('../services/forex.service');
+    const showRetiredRates=req.query.rates==='retired';
+    const canRateReview=fx.reviewer(req.user)&&require('../services/moduleAccess.service').hasPermission(req.user,'forex.rate_review');
+    const [rates,retiredRates,rateQueue]=await Promise.all([
+     fx.rateBoard(req.tenantDb,req.tenant,req.user),
+     showRetiredRates?fx.listRates(req.tenantDb,req.tenant,req.user,{status:'retired'}):[],
+     canRateReview?fx.rateReviewQueue(req.tenantDb,req.tenant,req.user):[]
+    ]);
+    renderTenant(req,res,'forex/rates','Forex rates','Set and view your branch exchange rates.',{
+     rates,retiredRates,rateQueue,showRetiredRates,canRateReview,canPropose:fx.canSetRate(req.user),
+     currencyChoices:req.operationBranch?require('../services/branchCurrency.service').options(req.operationBranch):[],
+     rateDisplay:require('../services/forexRateUnits.service').display
+    });
    }catch(error){next(error);}
   });
  }

@@ -171,21 +171,37 @@ async function postedEarningsByModule(conn,tenant,scope,options={}){
 // Module pages always report their operating branch, not a silent tenant-wide
 // mixture of branches or currencies. A failed optional summary must not block
 // record entry or successful customer transactions.
-// Cashier-confirmed and independently reviewed Forex exchanges are both
-// settled fund movements. Report their real posted volume separately from
-// ledger fees, operating assets and unknown inventory/trading profit.
+function forexSaleResult(record){
+ if(record.operation!=='sell'||(record.originModule||'forex')!=='forex'||record.originRecordId||
+  !currencyCodes.includes(record.toCurrency))return null;
+ const proceeds=String(record.targetMinor??''),cost=String(record.acquisitionCost?.amountMinor??'');
+ if(!/^\d+$/.test(proceeds)||!/^\d+$/.test(cost))return null;
+ const costMinor=BigInt(cost);
+ if(costMinor===0n&&record.acquisitionCost.method!=='fifo')return null;
+ const result=BigInt(proceeds)-costMinor;
+ return {currency:record.toCurrency,amountMinor:String(result),formatted:format(result,record.toCurrency)};
+}
+
 async function postedForexActivity(conn,tenant,user,branch,period={}){
  const timeZone=period.timeZone||businessTime.forBranch(branch);
  const scope=branchScope(user,{operationBranch:branch,viewBranchId:period.viewBranchId,viewBranch:period.viewBranch});
  if(scope===null)return null;
+ const canViewResult=canViewFinancialOverview(user);
+ if(!canViewResult){
+  if(!OID.test(String(user.id||'')))return null;
+  scope.createdBy=new Types.ObjectId(String(user.id));
+ }
  const {$gte,$lt}=businessTime.dayBounds({from:period.from,to:period.to},timeZone,366,period.now||new Date());
- const Execution=require('../funded/models').models(conn).execution;
- const executions=await Execution.find({sourceType:'forex',status:'posted_manual',...scope,reviewedAt:{$gte,$lt}})
-  .select('sourceSnapshot reviewedAt').sort({reviewedAt:-1,_id:-1}).limit(1001).lean();
- if(executions.length>1000)return {limited:true,count:null,bought:[],sold:[]};
- const bought=new Map(),sold=new Map();let count=0;
- for(const trade of executions){
-  const snap=trade.sourceSnapshot||{};
+ // A corrected exchange keeps its original execution for audit. The linked
+ // quote carries the current posting state and excludes reversed exchanges.
+ const fields='operation fromCurrency toCurrency sourceMinor originModule originRecordId'+(canViewResult?' targetMinor acquisitionCost':'');
+ const exchanges=await models.forexQuoteModel(conn).find({
+  ...scope,status:'posted_manual',originModule:{$in:['forex',null]},originRecordId:null,
+  manualExecutionId:{$type:'objectId'},manualPostedAt:{$gte,$lt}
+ }).select(fields).limit(1001).maxTimeMS(3500).lean();
+ if(exchanges.length>1000)return {limited:true,count:null,bought:[],sold:[],canViewResult};
+ const bought=new Map(),sold=new Map(),profit=new Map();let count=0,unmeasuredSales=0;
+ for(const snap of exchanges){
   if(!['buy','sell'].includes(snap.operation)||!currencyCodes.includes(snap.fromCurrency)||
    !currencyCodes.includes(snap.toCurrency))continue;
   const amount=String(snap.sourceMinor||'');
@@ -193,8 +209,26 @@ async function postedForexActivity(conn,tenant,user,branch,period={}){
   const target=snap.operation==='buy'?bought:sold;
   target.set(snap.fromCurrency,(target.get(snap.fromCurrency)||0n)+BigInt(amount));
   count++;
+  if(canViewResult&&snap.operation==='sell'&&(snap.originModule||'forex')==='forex'&&!snap.originRecordId){
+   const result=forexSaleResult(snap);
+   if(result)profit.set(result.currency,(profit.get(result.currency)||0n)+BigInt(result.amountMinor));
+   else unmeasuredSales++;
+  }
  }
- return {limited:false,count,bought:rowsOf(bought),sold:rowsOf(sold)};
+ return {limited:false,count,bought:rowsOf(bought),sold:rowsOf(sold),canViewResult,
+  ...(canViewResult?{profit:rowsOf(profit),unmeasuredSales}:{})};
+}
+async function forexToday(req){
+ try{
+  return await postedForexActivity(req.tenantDb,req.tenant,req.user,req.operationBranch,{
+   timeZone:await require('./reportTimeZone.service').forRequest(req),
+   viewBranchId:req.viewBranchId,viewBranch:req.viewBranch
+  });
+ }catch(error){
+  if(error.status===409)return {reason:'Select one branch to see today’s Forex activity in its local timezone.'};
+  console.warn(JSON.stringify({event:'finance.forex_today_unavailable',code:String(error.code||error.name||'UNKNOWN').slice(0,80)}));
+  return {reason:'Forex totals are temporarily unavailable.'};
+ }
 }
 async function postedOriginFxActivity(conn,tenant,user,branch,period={}){
  if(!['banking','money_transfer'].includes(period.moduleKey))return null;
@@ -280,4 +314,4 @@ async function moduleOverview(conn,tenant,user,branch,period={}){
   return {available:false,reason:'Financial overview temporarily unavailable; core transactions remain available'};
  }
 }
-module.exports={ASSET_KINDS,MODULES,groupMoney,rowsOf,branchScope,canViewFinancialOverview,postedEarnings,postedEarningsByModule,postedForexActivity,postedOriginFxActivity,postedBankingInternalFxActivity,postedTransferPayoutFxActivity,overview,moduleOverview};
+module.exports={ASSET_KINDS,MODULES,groupMoney,rowsOf,branchScope,canViewFinancialOverview,postedEarnings,postedEarningsByModule,forexSaleResult,postedForexActivity,forexToday,postedOriginFxActivity,postedBankingInternalFxActivity,postedTransferPayoutFxActivity,overview,moduleOverview};

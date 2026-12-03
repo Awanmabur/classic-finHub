@@ -247,10 +247,9 @@ async function formContext(conn,tenant,actor,key,operationBranch,input={}){
   return {...common,references,records:list,canCreate:service.operator(actor)&&hasPermission(actor,'banking.requests.create')};
  }
  const service=require('./forex.service');
- const [choices,list,rateQueue]=await Promise.all([selected?
-  service.entryRateChoices(conn,tenant,operatingActor,selected):{rates:[],expiredPairs:[]},service.listQuotes(conn,tenant,actor),
-  service.reviewer(actor)&&hasPermission(actor,'forex.rate_review')?service.rateReviewQueue(conn,tenant,actor):[]]);
- return {...common,...choices,records:list,rateQueue,amountLabel:service.amountLabel,
+ const [choices,list]=await Promise.all([selected?
+  service.entryRateChoices(conn,tenant,operatingActor,selected):{rates:[],expiredPairs:[]},service.listQuotes(conn,tenant,actor,{status:'posted_manual'})]);
+ return {...common,...choices,records:list,amountLabel:service.amountLabel,
   canPropose:service.canSetRate(actor),canQuote:service.operator(actor)&&hasPermission(actor,'forex.quotes.create'),
   canRateReview:service.reviewer(actor)&&hasPermission(actor,'forex.rate_review')};
 }

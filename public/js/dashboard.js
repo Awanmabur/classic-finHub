@@ -299,7 +299,6 @@
       const foreignAccount=form.elements.namedItem('expectedForeignAccountId'),settlementAccount=form.elements.namedItem('expectedSettlementAccountId');
       const direct=Boolean(foreignAccount&&settlementAccount),accountStatus=form.querySelector('[data-forex-account-status]');
       const operationField=form.elements.namedItem('operation');
-      const costCurrency=form.querySelector('[data-forex-cost-currency]');
       if(!rate||!fromField||!toField||!output)return;
       const expiredPairs=new Set((status?.dataset.expiredPairs||'').split(' '));
       const label=code=>code==='KES'?'KSH':code;
@@ -326,7 +325,6 @@
               'Pay from '+foreign.accountName+' · Receive into '+settlement.accountName);
         }
         const accountsReady=!direct||Boolean(foreignAccount.value&&settlementAccount.value);
-        if(costCurrency)costCurrency.textContent=label(to);
         const pair=[...rate.options].filter(option=>option.value&&option.dataset.from===from&&option.dataset.to===to);
         const unexpired=pair.filter(option=>expiry(option)>now+minValidityMs);
         const directSides=new Set(unexpired.filter(option=>option.dataset.reverse!=='true').map(option=>option.dataset.side));
@@ -369,13 +367,8 @@
       };
       form.addEventListener('input',event=>{if(event.target!==fromField&&event.target!==toField)update();});
       rate.addEventListener('change',update);
-      const changeCurrencies=()=>{
-        const confirmed=form.elements.namedItem('confirmFundsExchanged');
-        if(confirmed)confirmed.checked=false;
-        update();
-      };
-      fromField.addEventListener('change',changeCurrencies);
-      toField.addEventListener('change',changeCurrencies);
+      fromField.addEventListener('change',update);
+      toField.addEventListener('change',update);
       form.addEventListener('submit',event=>{
         update();
         if(!rate.value||validity&&!validity.value||direct&&(!foreignAccount.value||!settlementAccount.value)){

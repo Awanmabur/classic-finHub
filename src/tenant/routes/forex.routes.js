@@ -7,6 +7,7 @@ const fx=require('../services/forex.service');
 const branches=require('../services/branch.service');
 const {hasPermission}=require('../services/moduleAccess.service');
 const {flash}=require('../../utils/view');
+const finance=require('../services/financeOverview.service');
 module.exports=function routes({renderTenant}){
  const router=routerFactory();
  router.use(require('./operationWorkspace.routes')({renderTenant,moduleKey:'forex'}));
@@ -14,24 +15,25 @@ module.exports=function routes({renderTenant}){
   (require('../services/branchView.service').canViewBranches(req.user)||String(b._id)===String(req.user.branchId)));}
  router.get('/',requirePermission('forex.view'),async(req,res,next)=>{
   try{
+   if(req.query.rates==='retired')return res.redirect(303,'/tenant/forex/rates?rates=retired');
    const branchList=await available(req);
    const selectedId=String(req.operationBranch?._id || '');
    const selected=branchList.find(b=>String(b._id)===selectedId);
-   const [formChoices,rates,records,rateQueue,retiredRates]=await Promise.all([
-    selected?fx.entryRateChoices(req.tenantDb,req.tenant,require('../services/branchView.service').withoutReadView(req.user),selected):{rates:[],expiredPairs:[]},
-    fx.rateBoard(req.tenantDb,req.tenant,req.user),
-    fx.listQuotes(req.tenantDb,req.tenant,req.user),
-    fx.reviewer(req.user)&&hasPermission(req.user,'forex.rate_review')?fx.rateReviewQueue(req.tenantDb,req.tenant,req.user):[],
-    selected&&req.query.rates==='retired'?fx.listRates(req.tenantDb,req.tenant,require('../services/branchView.service').withoutReadView(req.user),{status:'retired',branchId:selectedId}):[]]);
-   renderTenant(req,res,'forex/index','Forex Rates & Quotes','Active rates, customer quotations and cashier-confirmed manual exchanges.',{
-    financeOverview:await require('../services/financeOverview.service').moduleOverview(req.tenantDb,req.tenant,req.user,req.operationBranch,{moduleKey:'forex'}),
-     branches:branchList,formRates:formChoices.rates,expiredPairs:formChoices.expiredPairs,rates,records,rateQueue,retiredRates,
-    showRetiredRates:req.query.rates==='retired',selectedBranchId:selected?selectedId:null,
+   const actor=require('../services/branchView.service').withoutReadView(req.user);
+   const canQuote=fx.operator(req.user)&&hasPermission(req.user,'forex.quotes.create');
+   const [formChoices,records,forexToday,cashAccounts]=await Promise.all([
+    selected&&canQuote?fx.entryRateChoices(req.tenantDb,req.tenant,actor,selected):{rates:[],expiredPairs:[]},
+    fx.listQuotes(req.tenantDb,req.tenant,req.user,{status:'posted_manual'}),
+    finance.forexToday(req),
+    selected&&canQuote?require('../services/fundedOperations.service').forexAccounts(req.tenantDb,req.tenant,actor,selected):[]
+   ]);
+   renderTenant(req,res,'forex/index','Forex','Buy and sell currencies and see today’s trading results.',{
+    forexToday,canViewForexResult:req.user.role==='Tenant Owner',forexSaleResult:finance.forexSaleResult,
+    cashAccounts:cashAccounts.filter(account=>account.kind==='cash'),
+    branches:branchList,formRates:formChoices.rates,expiredPairs:formChoices.expiredPairs,records,
+    selectedBranchId:selected?selectedId:null,
     currencyChoices:selected?require('../services/branchCurrency.service').options(selected):[],
-    canPropose:fx.canSetRate(req.user),
-    canMobileFx:require('../services/moduleAccess.service').hasModuleForUser(req.tenant,req.user,'mobile_money'),
-    canQuote:fx.operator(req.user)&&hasPermission(req.user,'forex.quotes.create'),
-    canRateReview:fx.reviewer(req.user)&&hasPermission(req.user,'forex.rate_review'),
+    canPropose:fx.canSetRate(req.user),canQuote,
     idempotencyKey:crypto.randomUUID(),amountLabel:fx.amountLabel,
     rateDisplay:require('../services/forexRateUnits.service').display
    });
@@ -39,21 +41,22 @@ module.exports=function routes({renderTenant}){
  });
  router.post('/rates',requirePermission('forex.rate_manage'),financial,async(req,res,next)=>{
   try{
-   await fx.proposeRate(req.tenantDb,req.tenant,req.user,req.body,{activate:true});
+   const rate=await fx.proposeRate(req.tenantDb,req.tenant,req.user,req.body,{activate:true});
    flash(req,'good','Exchange rate saved and active.');
-   res.redirect(303,'/tenant/forex');
+   require('../services/branchView.service').followRecord(req,rate);
+   res.redirect(303,'/tenant/forex/rates');
   }catch(e){next(e);}
  });
  router.post('/rates/:id/retire',requirePermission('forex.rate_manage'),financial,async(req,res,next)=>{
   try{
    await fx.retireRate(req.tenantDb,req.tenant,req.user,req.params.id,req.body);
-   flash(req,'good','Rate retired from the active board; past exchange records and audit history remain unchanged.');
-   res.redirect(303,'/tenant/forex');
+   flash(req,'good','Exchange rate retired.');
+   res.redirect(303,'/tenant/forex/rates');
   }catch(e){next(e);}
  });
  router.post('/rates/:id/review',requirePermission('forex.rate_review'),financial,async(req,res,next)=>{
   try{await fx.decideRate(req.tenantDb,req.tenant,req.user,req.params.id,req.body);
-   flash(req,'good','Rate decision saved.');res.redirect(303,'/tenant/forex');
+   flash(req,'good','Rate decision saved.');res.redirect(303,'/tenant/forex/rates');
   }catch(e){next(e);}
  });
  router.post('/quotes',requirePermission('forex.quotes.create'),financial,async(req,res,next)=>{
@@ -66,7 +69,7 @@ module.exports=function routes({renderTenant}){
  router.post('/exchanges',requirePermission('forex.quotes.create'),financial,async(req,res,next)=>{
   try{
    const result=await require('../services/fundedOperations.service').recordForex(req.tenantDb,req.tenant,req.user,req.body);
-   flash(req,'good',result.duplicate?'This exchange is already posted.':'Forex exchange posted to both selected accounts.');
+   flash(req,'good',result.duplicate?'This exchange is already posted.':'Forex exchange recorded in both cash drawers.');
    require('../services/branchView.service').followRecord(req,result.source);
    res.redirect(303,require('../services/receiptPrint.service').funded(result)||`/tenant/forex/${result.source._id}`);
   }catch(e){next(e);}
